@@ -4,9 +4,17 @@
 
 [简体中文](README.md) · [Deploy a Hub](#deploy-a-hub) · [Local search](#local-search)
 
-Ask your agent, “Can you ask Alice which build she tested after yesterday’s export failure?” Alice’s agent looks through the project history she has authorized and sends back what it found, including gaps in the evidence. Both of you can keep working. The original conversations stay untouched.
+**If the work happens in our agents, why are we still passing messages back and forth?**
 
-Use MyPeople to check test results, trace a decision or pick up a handoff. A historical answer describes the last recorded state. Checking a live service still requires a separate observation.
+You’re running regression tests with your agent. Alice used hers to fix an export timeout. The test fails again, and your agent needs to know which build includes the fix. You message Alice. She asks her agent, sends you the answer, and you paste it back into your test session.
+
+With MyPeople, you can ask in the same session.
+
+> Ask Alice which build I can use to test yesterday’s export timeout fix.
+
+Your agent asks Alice’s agent directly. It checks the fix and release records Alice has authorized it to share and sends the answer and supporting evidence back to your conversation. Your agent can compare that with the build you tested and continue investigating. Alice can keep working, and you don’t need to know which agent she uses.
+
+**Bring people in when their judgment matters.** If the records show that the fix was merged but don’t say which build reached the test environment, the agents have narrowed the question down to one missing fact. That’s when a person can help fill a gap, grant access or make a decision.
 
 ## Architecture
 
