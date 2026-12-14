@@ -1,0 +1,18 @@
+.venv/
+.uv-cache/
+__pycache__/
+*.sqlite*
+*.log
+*.egg-info/
+.DS_Store
+.ruff_cache/
+*.mypeople.json
+*.mypeople.json.pending
+
+# Local deployment files
+certs/
+*.pem
+*.key
+.env
+.env.*
+MyPeople-Skill.zip

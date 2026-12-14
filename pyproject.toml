@@ -1,0 +1,32 @@
+[project]
+name = "mypeople"
+version = "0.1.0"
+description = "Local, read-only search over your AI work history"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "anyio>=4,<5",
+    "mcp>=1.20,<2",
+    "httpx>=0.28,<1",
+    "starlette>=1,<2",
+    "uvicorn>=0.35,<1",
+    "websockets>=15,<17",
+    "tomlkit>=0.13,<1",
+]
+
+[project.scripts]
+mypeople-skill = "mypeople.skill:main"
+mypeople-hub = "mypeople.hub:main"
+mypeople-link = "mypeople.link:main"
+mypeople = "mypeople.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+]

@@ -1,0 +1,353 @@
+"""Source-specific readers. Nothing here sends messages or resumes an agent."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+from collections.abc import Callable, Iterable
+from compression import zstd
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+
+@dataclass
+class Session:
+    key: str
+    revision: str
+    title: str
+    workspace: str
+    updated: int
+    events: Callable[[], Iterable]
+
+
+def stamp(value):
+    if not value:
+        return 0
+    if isinstance(value, str) and not value.isdigit():
+        return int(datetime.fromisoformat(value).timestamp())
+    return int(value / 1000 if (value := int(value)) > 10**11 else value)
+
+
+def text(value):
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+    return "\n".join(
+        b["text"]
+        for b in value
+        if isinstance(b, dict)
+        and b.get("type") in ("text", "input_text", "output_text")
+        and isinstance(b.get("text"), str)
+    )
+
+
+def resource(name, content):
+    return "resource", str(name or "tool")[:100], content
+
+
+@contextmanager
+def readonly(path):
+    # A WAL database needs the live WAL snapshot. Never force immutable mode on it.
+    uri = path.as_uri() + "?mode=ro"
+    if not any(Path(str(path) + s).exists() for s in ("-wal", "-journal")):
+        uri += "&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
+        conn.execute("pragma query_only=ON")
+        conn.execute("pragma temp_store=MEMORY")
+        conn.execute("begin")
+        yield conn
+
+
+def codex_items(conn, key):
+    sql = """SELECT created_at_ms,item_json FROM thread_items WHERE thread_id=?
+        AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall','fileChange')
+        ORDER BY rollout_ordinal"""
+    for time, record in conn.execute(sql, (key,)):
+        obj = json.loads(record)
+        kind = obj["type"]
+        if kind == "userMessage":
+            yield "user", stamp(time), text(obj.get("content"))
+        elif kind == "agentMessage":
+            yield "assistant", stamp(time), text(obj.get("text"))
+        elif kind == "commandExecution":
+            yield resource("command", obj.get("aggregatedOutput"))
+        elif kind == "mcpToolCall":
+            yield resource(obj.get("tool"), obj.get("result"))
+        elif kind == "fileChange":
+            yield resource(kind, [c.get("path") for c in obj.get("changes") or []])
+
+
+def codex(home):
+    root = home / ".codex"
+    state, history = root / "state_5.sqlite", root / "thread_history_1.sqlite"
+    if state.is_file() and history.is_file():
+        with readonly(state) as meta, readonly(history) as data:
+            positions = dict(
+                data.execute(
+                    "select thread_id,next_rollout_ordinal from thread_history_projection_state"
+                )
+            )
+            for key, updated, title, cwd, rollout in meta.execute(
+                "select id,updated_at_ms,title,cwd,rollout_path from threads where archived=0"
+            ):
+                path = Path(rollout or "")
+                if (
+                    path.suffix == ".jsonl"
+                    and path.is_file()
+                    and not path.is_symlink()
+                    and path.resolve().is_relative_to((root / "sessions").resolve())
+                    and not data.execute(
+                        "select 1 from thread_items where thread_id=? and item_type in ('userMessage','agentMessage') limit 1",
+                        (key,),
+                    ).fetchone()
+                ):
+                    stat = path.stat()
+                    yield Session(
+                        key,
+                        f"file/{stat.st_mtime_ns}/{stat.st_size}",
+                        title or "",
+                        cwd or "",
+                        stamp(updated),
+                        lambda f=path: records(f, "codex"),
+                    )
+                    continue
+                if key in positions:
+                    yield Session(
+                        key,
+                        f"{updated}/{positions[key]}",
+                        title or "",
+                        cwd or "",
+                        stamp(updated),
+                        lambda k=key: codex_items(data, k),
+                    )
+        return
+    yield from files(home, ".codex/sessions", "*.jsonl", "codex")
+
+
+def orca(home):
+    base = {
+        "darwin": home / "Library/Application Support",
+        "win32": Path(os.environ.get("APPDATA", home / "AppData/Roaming")),
+    }
+    root = base.get(
+        sys.platform, Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+    )
+    path = root / "orca/agent-session-domain.db"
+    if not path.is_file():
+        return
+    with readonly(path) as conn:
+        workspaces = {}
+        if conn.execute(
+            "select 1 from sqlite_master where type='table' and name='journal_chat_state'"
+        ).fetchone():
+            for sid, workspace in conn.execute(
+                "select session_id,workspace_id from journal_chat_state"
+            ):
+                prefix, sep, folder = (workspace or "").partition("::")
+                if sep and prefix and Path(folder).is_absolute():
+                    workspaces[sid] = folder
+
+        def entries(key):
+            for role, payload in conn.execute(
+                """select message_role,payload_json from journal_items
+                where session_id=? and hidden=0 and message_role in ('user','assistant')
+                order by epoch,ordinal""",
+                (key,),
+            ):
+                data = json.loads(payload)
+                yield (
+                    role,
+                    stamp(data.get("observedAt")),
+                    text(data["body"].get("blocks")),
+                )
+
+        for (
+            key,
+            count,
+            seq,
+            rev,
+        ) in conn.execute("""select session_id,count(*),max(sequence),sum(revision)
+                from journal_items where hidden=0 and message_role in ('user','assistant')
+                group by session_id"""):
+            yield Session(
+                key,
+                f"{count}/{seq}/{rev}/{workspaces.get(key, '')}",
+                "",
+                workspaces.get(key, ""),
+                0,
+                lambda k=key: entries(k),
+            )
+
+
+def decode(source, obj):
+    kind = obj.get("type")
+    if source == "agy":
+        if kind in ("USER_INPUT", "PLANNER_RESPONSE"):
+            role = "user" if kind == "USER_INPUT" else "assistant"
+            yield role, stamp(obj.get("created_at")), text(obj.get("content"))
+            for call in obj.get("tool_calls") or []:
+                yield resource(call.get("name"), call.get("args"))
+        return
+    if source == "dsh":
+        data = obj.get("data") or {}
+        if kind in ("user/message", "assistant/message"):
+            yield (
+                kind.split("/")[0],
+                stamp(obj.get("time")),
+                text(data.get("message", data).get("content")),
+            )
+        elif kind in ("tool/call", "tool/result"):
+            yield resource(
+                data.get("name", kind),
+                data.get("arguments") or data.get("message", {}).get("content"),
+            )
+        return
+    when = obj.get("timestamp")
+    if source == "codex":
+        if kind != "response_item":
+            return
+        obj = obj.get("payload") or {}
+        kind = obj.get("type")
+    if source == "claude":
+        if kind not in ("user", "assistant") or obj.get("isApiErrorMessage"):
+            return
+        obj = obj.get("message") or {}
+        kind = "message"
+        blocks = obj.get("content")
+        if isinstance(blocks, list):
+            for block in blocks:
+                if isinstance(block, dict) and block.get("type") in (
+                    "tool_use",
+                    "tool_result",
+                ):
+                    yield resource(
+                        block.get("name", block["type"]),
+                        block.get("input") or block.get("content"),
+                    )
+    if kind == "message" and obj.get("role") in ("user", "assistant"):
+        yield obj["role"], stamp(when), text(obj.get("content"))
+    elif kind in ("function_call", "function_call_result", "function_call_output"):
+        yield resource(obj.get("name", kind), obj.get("arguments") or obj.get("output"))
+
+
+def records(path, source):
+    opener = zstd.open if path.suffix == ".zstd" else open
+    with opener(path, "rb") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            yield from decode(source, json.loads(line))
+
+
+def project_dirs(path, source):
+    opener = zstd.open if source == "dsh" else open
+    folders = set()
+    try:
+        with opener(path, "rb") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                if source == "dsh" and item.get("type") != "session":
+                    return ""
+                cwd = item.get("cwd")
+                if cwd:
+                    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+                        return ""
+                    folders.add(cwd)
+                if source == "dsh":
+                    break
+    except OSError, ValueError, AttributeError, zstd.ZstdError, EOFError:
+        return ""
+    if len(folders) == 1:
+        return folders.pop()
+    return json.dumps(sorted(folders)) if folders else ""
+
+
+def files(home, folder, pattern, source, metadata=None):
+    root = home / folder
+    if not root.is_dir():
+        return
+    for foldername, _, names in os.walk(root, onerror=raise_error):
+        for name in names:
+            path = Path(foldername) / name
+            if (
+                not path.match(pattern)
+                or path.is_symlink()
+                or not path.resolve().is_relative_to(root.resolve())
+            ):
+                continue
+            stat = path.stat()
+            key = path.relative_to(home).as_posix()
+            title, cwd = "", ""
+            if source in ("dsh", "claude"):
+                cwd = project_dirs(path, source)
+            if source == "workbuddy" and metadata is not None:
+                with path.open("rb") as stream:
+                    session = (
+                        json.loads(stream.readline()).get("sessionId")
+                        if stat.st_size
+                        else None
+                    )
+                if session not in metadata:
+                    continue
+                title, cwd = metadata[session]
+            if source == "agy":
+                key_id = path.relative_to(root).parts[0]
+                title, cwd = metadata.get(key_id, ("", ""))
+            rev = f"{stat.st_ino}/{stat.st_mtime_ns}/{stat.st_size}"
+            if metadata is not None or source in ("dsh", "claude"):
+                rev += hashlib.sha256(str((title, cwd)).encode()).hexdigest()
+            yield Session(
+                key,
+                rev,
+                title or "",
+                cwd or "",
+                int(stat.st_mtime),
+                lambda f=path: records(f, source),
+            )
+
+
+def raise_error(error):
+    raise error
+
+
+def workbuddy(home):
+    path = home / ".workbuddy/workbuddy.db"
+    if not path.exists():
+        return
+    with readonly(path) as conn:
+        rows = conn.execute(
+            "select id,coalesce(custom_title,title),cwd from sessions where deleted_at is null"
+        )
+        metadata = {k: (title, cwd) for k, title, cwd in rows}
+    yield from files(home, ".workbuddy/projects", "*.jsonl", "workbuddy", metadata)
+
+
+def agy(home):
+    for folder in ("antigravity", "antigravity-cli"):
+        path = home / ".gemini" / folder / "conversation_summaries.db"
+        metadata = {}
+        if path.is_file():
+            with readonly(path) as db:
+                rows = db.execute(
+                    "select conversation_id,title,workspace_uris from conversation_summaries"
+                )
+                metadata = {k: (title, cwd) for k, title, cwd in rows}
+        yield from files(
+            home, f".gemini/{folder}/brain", "transcript.jsonl", "agy", metadata
+        )
+
+
+SOURCES = {
+    "codex": codex,
+    "agy": agy,
+    "orca": orca,
+    "workbuddy": workbuddy,
+    "claude": lambda home: files(home, ".claude/projects", "*.jsonl", "claude"),
+    "dsh": lambda home: files(home, ".dsh/sessions", "*.jsonl.zstd", "dsh"),
+}

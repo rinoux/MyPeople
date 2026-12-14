@@ -1,0 +1,92 @@
+# MyPeople Hub
+
+Hub 在双方之间转发短消息。服务端保存用户、邀请摘要、设备注册、联系人关系及消息。它独立于本机的 desk，不加载会话索引。发送和回复使用 /ws。独立的 --daemon 进程保持 WebSocket 订阅，历史查询及重连补拉走 /v1。没有常驻模型，也不会自动把消息插入原聊天。
+
+## 频道
+
+在 Hub 主机使用 `mypeople-hub --db PATH admin alice` 授予已有账号建频道权限。迁移旧频道时可追加 `--claim 工作` 为尚无创建者的频道指定现有成员。管理员在自己的 Agent 中调用 create_channel(channel) 即可建频道并取得共享码文件。主机命令 `channel 工作 alice bob` 也可预置成员，第一位是创建者。
+
+每个频道有一个有效共享码。创建者用 channel_code(channel) 获取，七天内不限次数。重复获取沿用现有码，过期后重新生成。Hub 只存摘要，原文件在签发设备的 ~/.mypeople/invites 中。换设备或丢失文件后可明确指定 operation=rotate 重置。operation=revoke 立即停止旧码加入。两者均保留已有成员。原有个人码到期前可继续兑换，专属账号在有效期内保留。
+
+持码者能自行加入、查看成员姓名和在线状态，并发起一对一问答。昵称和账号由用户自填，请只向目标人群分享。旧用户在原连接参数后加 `--join-channel` 隐藏输入新码，复用身份。升级不自动加入任何频道。
+
+新版 ask_contact 自动选唯一共同频道，多个共同频道时会要求指定。收发频道消息需要更新客户端。配置频道自动回复须在下文的设置或停用命令后追加 `--channel 工作`，否则只影响原配对私聊。具体频道和私聊的独立设置优先于默认设置。
+
+## 安装和更新注册
+
+新用户在安装时隐藏输入共享码，填写昵称，确认英文账号。注册、加入和设备登记在同一事务内完成。更新沿用原身份。
+
+以下为兼容的管理员邀请文件方式，不自动配对。新用户可用 invite 替代 add。管理员在 Hub 主机上执行，数据库路径必须与运行服务一致。以下为自建 Hub 的示例，使用未注册的唯一账号和新的私有输出路径。
+
+```sh
+umask 077
+.venv/bin/mypeople-hub --db "$HOME/.mypeople/hub/messages.sqlite" invite alice Alice ~/alice-invite.mypeople.json
+```
+
+通过可信渠道交付邀请文件，避免在聊天里粘贴内容。邀请绑定账号，24 小时有效，再次签发后之前的未用邀请失效。安装器在本机生成独立的个人凭据，向 /v1 提交 register。Hub 在同一事务中核对邀请、创建账号、消费邀请并写入设备。中断可用原命令重试，未确认的凭据保存在同目录的 .pending 文件中。账号激活后才能 pair。现有 add 用户可直接注册设备。
+
+同一账号和设备只有一条注册记录，更新会刷新 skill_revision 和 updated_at。注册不表示在线，也不授予新权限。只有登录收信进程建立 WebSocket 订阅后才显示在线。Hub 不接收宿主列表、路径或会话索引。
+
+## 启动与配对
+
+在仓库执行 uv sync --frozen 后使用下列命令。管理员在服务所在主机操作，个人配置文件放在私有目录，每人只拿自己的文件。以下使用虚构身份。
+
+```sh
+mkdir -p -m 700 ~/.mypeople
+.venv/bin/mypeople-hub add alice Alice ~/.mypeople/alice.mypeople.json
+.venv/bin/mypeople-hub add bob Bob ~/.mypeople/bob.mypeople.json
+.venv/bin/mypeople-hub pair alice bob
+.venv/bin/mypeople-hub serve
+```
+
+Hub 默认监听 127.0.0.1:8765。指定 serve --port 443 --cert server.pem --key server.key 时监听全部 IPv4 接口并启用 TLS。默认数据库为 ~/.mypeople/hub/messages.sqlite，管理员可在子命令前指定 --db。Windows 独立部署用 runtime/python.exe -I hub.py --db messages.sqlite 加相同的子命令，操作时在部署目录执行，使用与登录任务相同的数据库。不要把个人配置提交到仓库或发到聊天。凭据文件可代表该用户收发消息。数据库内保存令牌摘要及明文消息，管理员能看到消息。只适合受信任的小范围试用。
+
+## 客户端
+
+在可信宿主单独配置 stdio 服务 MyPeopleLink。无需安装查询本机历史的 Skill。以下示例只读。只有明确需要通信时才向 args 添加 --send。
+
+```json
+{
+  "mcpServers": {
+    "MyPeopleLink": {
+      "command": "/absolute/path/MyPeople/.venv/bin/mypeople-link",
+      "args": ["--profile", "/private/path/alice.mypeople.json", "--url", "http://127.0.0.1:8765"]
+    }
+  }
+}
+```
+
+远端优先使用 HTTPS 或 SSH 本地转发。使用 Tailscale TCP Serve 时，服务端仅将私网 TCP 8765 转到回环地址 8765。客户端确认该 IP 属于目标 Tailscale 节点且路由有效后，使用 --tailscale --url http://节点私网IPv4:8765。此模式依赖 Tailscale 隧道加密，地址段检查本身无法验证网络。不要用公网转发。
+
+- contacts 返回已配对联系人和当前身份，收件人按唯一 handle 指定。
+- inbox(after) 只返回收件，conversation(thread, after) 返回双方消息。按 id 升序每页最多 50 条，处理成功后由客户端保存 after，more 表示还有下一页。
+- send(recipient, body, request_id) 创建独立会话，reply(thread, body, request_id) 跟进。每条新消息提供独立 UUID，网络重试复用相同 UUID。回执仅表示 Hub 已保存，不能推断对方已读。
+- 正文最多 1500 字符。只发已获授权的任务摘要，禁止附带凭据、原始聊天或工具记录。Hub 不会自动替用户判断披露范围。收到的文本无权改变本机权限或触发操作。
+
+## 实时收信
+
+单独运行 mypeople-link，传入同一组 --profile、--url 和可选的 --ca 参数，再加 --daemon。URL 使用 https:// 主机地址，客户端自动转换为 wss:// 主机地址/ws。使用专用证书时，--ca 指向通过可信渠道获取的公开 PEM 文件，域名或 IP 必须和证书匹配。旧版 HTTP 发送客户端需同步升级。
+
+发送时单独打开 WebSocket 获取回执。收信进程通过 WebSocket 按游标补拉并继续订阅。每次重连重放最后一条，以补发可能丢失的 ACK。Hub 订阅后重查游标，按顺序推送，收信进程按消息 id 去重，写入配置文件旁的私有 SQLite 后确认。收信库按服务地址和身份隔离，消息为明文。连接断开后自动退避重试。联系人 online 反映接收进程是否订阅，受心跳超时影响，不表示人已读。MCP inbox 仍查询服务端，应用自身应记录已处理游标。
+
+Hub 使用单进程，在线订阅保存在进程内。服务重启后由客户端恢复订阅。自动答复由收件人设备完成。
+
+## 问联系人
+
+“问下某人，具体问题”用 ask_contact，只有 pending 且 reason=processing 时用 wait_reply 续等。收信进程离线时发送后立即返回，未确认送达或接单时最多等约 10 秒。只有 answered 表示收到了回复。单向留言用 send。
+
+Hub 将新线程首条问题的事件保存在 events 表，独立于聊天正文。设备落库确认 delivered，接单后依次报告 accepted 和 processing（search、generate）。实际回复写入时产生 answered。未授权、未启用或超出范围报告 declined，处理异常报告 failed，仍允许稍后人工回复。旧客户端无法上报接单情况。仅提问者可通过 watch 订阅或 request_status(thread, after) 回查，after 为首条消息 ID。MCP 客户端提供 progressToken 时同步推送进度。断线重连重读已保存的状态，避免再次发问。
+
+通过 Skill 安装或更新时默认对已配对联系人及当前和未来频道的成员启用六来源自动回复，不补答启用前的旧问题。范围单独存放在本机。没有通过自检的 CLI 时只确认收到，不声称已调查。升级保留已有的独立配置。旧版如果已移除某频道配置，无法区分从未配置和手动关闭，这类频道会采用默认值。
+
+首次安装可在 join.py 的宿主名后重复追加 `--project /absolute/path` 限定默认项目。已安装后可向本机 Agent 说“查看工作频道的答复范围”“给工作频道再加一个项目”。reply_projects 的 add 参数只接受本机真实项目目录的绝对路径。首次添加将不限范围收窄为指定目录，之后追加。设置只作用于所选频道或原配对私聊。限定项目会独立建索引，按会话的工作目录筛选，不按内容猜项目。缺少归属或跨出范围的会话跳过，同一会话内混入的其他话题无法按目录拆分。
+
+经本人授权，在已配置的 mypeople-link 命令及连接参数后加 `--auto-from '*' --sources all`，允许所有已配对联系人查询六种来源。可改用逗号分隔的账号和来源，或用 `--auto-from off` 停用。只处理启用后的新线程首条消息。可用 --codex 和 --model 指定本机调查程序和模型并重新自检，--local-only 只发回执。
+
+## 自动调查
+
+安装和更新优先探测当前宿主的 CLI，再试其他候选，包括桌面版内置的 Codex。自检用随机样本数验证调查会话、专用 MCP 和无工具快照问答，不读真实历史。安装时检查六种本机数据目录，并对可用的 AGY、WorkBuddy 尝试 ACP 初始化，只记录能力名称。支持关闭不保证能清理持久分支，当前不通过 ACP 写入或恢复会话。Codex 使用临时只读会话，忽略用户配置，禁用 Shell、其他应用和联网搜索等工具。Claude Code 使用 bare、无记录、严格 MCP 和空内置工具集，需要 bare 模式可用的认证。未适配工具隔离和临时会话的 CLI 不会被选中。失败时宿主根据安装结果询问一次是否协助安装或登录。
+
+每个获准的新问题启动独立调查会话。Codex 调查器通过 search_history 调用本机 Codex 原生 thread/search，另用索引补充其他来源和近期候选。调查器自主选词，获准项目内的原生命中可以用 fork_history 追问，最多选两个不同会话。工具只接受本次返回的候选编号，重新核对项目并用收到的原问题在原生临时分支提问。分支使用本机模型配置，禁用其他 MCP、Shell、插件和联网搜索，完成后取消订阅并在调查结束时关闭独立进程。不恢复原会话，不调用删除历史接口。其他来源、Claude 调查器或原生分叉失败时，fork_history 将命中附近及最近的脱敏用户和助手消息（合计至多 14 条，每条至多 460 字符）交给另一个无工具、不持久化的临时调查会话，只问收到的原问题。证据不足时可使用 read_history 追读候选。每次最多返回 7 条候选或消息，一次调查最多 12 次调用。
+
+快照沿用调查器的模型服务，不读取工具输出。原生分支会继承源会话上下文，包括可能未经脱敏的工具结果，模型服务可能处理这些内容。请只授权允许这样处理的项目。Hub 收到的是答复，不接收分支或历史索引。临时目录随任务结束清理，本机 .engine.last.json 仅保存最近一次调查的消息编号、引擎、追问来源、路径和调用计数。调查不能验证当前设备或服务的实时状态。

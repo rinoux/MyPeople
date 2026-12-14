@@ -1,0 +1,4 @@
+interface:
+  display_name: "MyPeople"
+  short_description: "凭邀请码加入 MyPeople，联系同事并核对协作记录"
+  default_prompt: "用 $mypeople 核对这条协作请求的历史记录，说明证据能支持哪些结论。"

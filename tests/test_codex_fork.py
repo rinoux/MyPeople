@@ -1,0 +1,119 @@
+import unittest
+from unittest.mock import Mock, call
+
+from mypeople.codex_fork import Codex
+
+
+class ForkTest(unittest.TestCase):
+    def setUp(self):
+        self.c = Codex.__new__(Codex)
+        self.c.folder = "/tmp"
+        self.c.model = None
+        self.parent = {"id": "origin", "cwd": "allowed", "ephemeral": False}
+        self.child = {
+            "id": "child",
+            "forkedFromId": "origin",
+            "ephemeral": True,
+            "path": None,
+        }
+        self.c.ask = Mock(
+            side_effect=[
+                {"thread": self.parent},
+                {"thread": self.child},
+                {},
+                {"status": "unsubscribed"},
+            ]
+        )
+        self.c.get = Mock(
+            side_effect=[
+                {
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": key,
+                        "item": {"type": "agentMessage", "text": key},
+                    },
+                }
+                for key in ["child", "origin"]
+            ]
+            + [
+                {
+                    "method": "turn/completed",
+                    "params": {"threadId": "child", "turn": {"status": "completed"}},
+                }
+            ]
+        )
+
+    def follow(self):
+        return self.c.follow("origin", "question", lambda cwd: cwd == "allowed")
+
+    def test_only_child_can_answer(self):
+        self.assertEqual(self.follow(), "child")
+        calls = self.c.ask.call_args_list
+        self.assertTrue(calls[1].kwargs["ephemeral"])
+        self.assertEqual(calls[2].kwargs["threadId"], "child")
+        self.assertEqual(calls[-1], call("thread/unsubscribe", threadId="child"))
+
+    def test_timeout_releases_child(self):
+        self.c.get.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.follow()
+        self.c.ask.assert_called_with("thread/unsubscribe", threadId="child")
+
+    def test_scope_change(self):
+        self.parent["cwd"] = "other"
+        with self.assertRaises(ValueError):
+            self.follow()
+        self.assertEqual(self.c.ask.call_count, 1)
+
+    def test_never_write_parent_or_persistent_child(self):
+        for key, value in [
+            ("id", "origin"),
+            ("ephemeral", False),
+            ("path", "stored"),
+            ("forkedFromId", "other"),
+        ]:
+            self.setUp()
+            self.child[key] = value
+            with self.assertRaises(ValueError):
+                self.follow()
+            self.assertEqual(self.c.ask.call_count, 2)
+
+
+class CandidateTest(unittest.TestCase):
+    def test_only_returned_authorized_handle_and_original_question(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from mypeople.history_agent import History
+
+        with TemporaryDirectory() as tmp:
+            h = History(
+                Path(tmp),
+                {"probe": True, "engine": {"kind": "codex"}, "question": "original"},
+            )
+            h.lib = Mock(sources=["codex"])
+            h.lib.allows_workspace.side_effect = lambda path: path == "allowed"
+            h.lib.context_search.return_value = {
+                "matches": [],
+                "incomplete_sources": [],
+            }
+            h.native = Mock()
+            h.native.search.return_value = [
+                {
+                    "thread": {"id": key, "cwd": key, "ephemeral": False},
+                    "snippet": "sample",
+                }
+                for key in ("other", "allowed")
+            ]
+            h.native.follow.return_value = "conclusion"
+            hits = h.search_history("sample")["matches"]
+            self.assertEqual(len(hits), 1)
+            self.assertTrue(hits[0]["can_fork"])
+            with self.assertRaises(ValueError):
+                h.fork_history(2)
+            self.assertEqual(h.fork_history(1)["answer"], "conclusion")
+            with self.assertRaises(ValueError):
+                h.fork_history(1)
+            h.native.follow.assert_called_once_with(
+                "allowed", "original", h.lib.allows_workspace
+            )

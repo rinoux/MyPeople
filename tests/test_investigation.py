@@ -1,0 +1,150 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mypeople.history_agent import History
+from mypeople.responder import investigate
+from mypeople.runtime import RECEIPT, command, select_engine
+from mypeople.sources import SOURCES, Session
+
+
+class InvestigationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = Path(tmp.name).resolve()
+        self.engine = {"kind": "codex", "exe": "codex"}
+
+    def test_probe_never_opens_real_library(self):
+        with patch("mypeople.history_agent.Library") as lib:
+            test = History(self.p, {"probe": True})
+            self.assertTrue(test.search_history("probe")["challenge"])
+            with self.assertRaises(ValueError):
+                test.read_history(1)
+            lib.assert_not_called()
+
+    def test_candidate_read_and_scope(self):
+        allowed = self.p / "alpha"
+        allowed.mkdir()
+
+        def sessions(_):
+            yield Session(
+                "a",
+                "1",
+                "纸飞机",
+                str(allowed),
+                100,
+                lambda: iter(
+                    [
+                        ("user", 1, "纸飞机"),
+                        ("assistant", 2, "电机正常"),
+                        ("assistant", 3, "电机停转 192.168.0.2"),
+                    ]
+                ),
+            )
+            yield Session(
+                "b",
+                "1",
+                "纸飞机",
+                str(self.p),
+                100,
+                lambda: iter([("assistant", 2, "越界")]),
+            )
+
+        with (
+            patch.object(Path, "home", return_value=self.p),
+            patch.dict(SOURCES, {"codex": sessions}),
+        ):
+            h = History(self.p, {"sources": ["codex"], "projects": [str(allowed)]})
+            with self.assertRaises(ValueError):
+                h.read_history(1)
+            result = h.search_history("纸飞机")["matches"]
+            self.assertEqual(len(result), 1)
+            self.assertNotIn("workspace", result[0])
+            lines = h.read_history(result[0]["session"], term="电机")
+            self.assertEqual([item["seq"] for item in lines], [3, 2])
+            self.assertNotIn("192.168", str(lines))
+            self.assertEqual(len(h.search_history()["matches"]), 1)
+            self.assertNotIn("越界", (self.p / "evidence").read_text())
+            with self.assertRaises(ValueError):
+                h.read_history(2)
+
+    def test_missing_engine_receipt(self):
+        with patch("mypeople.responder.run_agent") as run:
+            self.assertEqual(investigate({}, "能收到吗？"), RECEIPT)
+            run.assert_not_called()
+
+    def test_exact_question_no_prefilter(self):
+        with patch(
+            "mypeople.responder.run_agent", return_value=("已核实", [], {"reads": 1})
+        ) as run:
+            self.assertEqual(investigate({}, "进度？", engine=self.engine), "已核实")
+            run.assert_called_once_with(self.engine, {}, "进度？")
+            run.return_value = ("私密资料" * 11, ["私密资料" * 12], {})
+            self.assertNotIn("私密资料", investigate({}, "进度？", engine=self.engine))
+
+    def test_choose_fallback(self):
+        other = {"kind": "claude", "exe": "claude"}
+        with (
+            patch("mypeople.runtime.candidates", return_value=[other, self.engine]),
+            patch(
+                "mypeople.runtime.subprocess.check_output",
+                side_effect=[b"Claude Code", b"codex-cli"],
+            ),
+            patch("mypeople.runtime.run", side_effect=[ValueError("challenge"), True]),
+        ):
+            selected, errors = select_engine("claude", {})
+            self.assertEqual(selected, self.engine)
+            self.assertEqual(errors, ["claude: challenge"])
+
+    def test_no_external_tools(self):
+        cmd = command(self.engine, self.p)
+        for key in (
+            "shell_tool",
+            "plugins",
+            "hooks",
+            "apps",
+            "multi_agent",
+            "computer_use",
+            "browser_use",
+            "memories",
+        ):
+            self.assertEqual(cmd[cmd.index(key) - 1], "--disable")
+        self.assertIn("--ignore-user-config", cmd)
+        self.assertIn("--ephemeral", cmd)
+        claude = command({"kind": "claude", "exe": "claude"}, self.p)
+        self.assertEqual(claude[claude.index("--tools") + 1], "")
+        self.assertIn("--no-session-persistence", claude)
+        self.assertIn("--strict-mcp-config", claude)
+        with self.assertRaises(ValueError):
+            command({"kind": "agy", "exe": "agy"}, self.p)
+
+    def test_independent_sessions_keep_identical_first_hit(self):
+        def sessions(_):
+            for key in ("one", "two"):
+                yield Session(
+                    key,
+                    "rev",
+                    "",
+                    str(self.p),
+                    100,
+                    lambda: iter([("assistant", 1, "新计划通过")]),
+                )
+
+        with (
+            patch.object(Path, "home", return_value=self.p),
+            patch.dict(SOURCES, {"codex": sessions}),
+        ):
+            h = History(self.p, {"sources": ["codex"]})
+            matches = h.search_history("新计划")["matches"]
+            self.assertEqual({r["session"] for r in matches}, {1, 2})
+
+    def test_no_cli_or_unsupported_engine(self):
+        for options in ([], [{"kind": "agy", "exe": "agy"}]):
+            with (
+                patch("mypeople.runtime.candidates", return_value=options),
+                patch("mypeople.runtime.run") as run,
+            ):
+                self.assertIsNone(select_engine("agy", {})[0])
+                run.assert_not_called()
