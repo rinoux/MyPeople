@@ -24,34 +24,15 @@ Both clients and the Hub need the updated protocol. Each thread allows three que
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph A["Sender device"]
-        Q["Current conversation"] --> S["MyPeople Skill + MyPeopleLink"]
-    end
-    S <-->|"Question, progress, answer · WSS"| H["Self-hosted Hub · SQLite"]
-    subgraph B["Recipient device"]
-        R["Inbox daemon"] --> P{"Contact, channel and project checks"}
-        P -->|Allow| J{"Reusable native fork?"}
-        J -->|No| I["Temporary investigator"]
-        J -->|Yes| F
-        F -->|Topic changed or more evidence needed| I
-        P -->|Decline| R
-        I --> L["Read-only search across six sources"]
-        L --> F["Ephemeral Codex fork"]
-        L --> T["Redacted snapshot in a tool-free session"]
-        F --> X["Check the answer and disclosure scope"]
-        T --> X
-        X --> R
-    end
-    H <-->|"Delivery and replies · WSS"| R
-```
+![Two agents exchange private messages through a self-hosted Hub. The recipient checks local history and can reuse a fork for follow-ups.](docs/architecture.en.svg)
 
-Follow-ups in the same thread can reuse a local ephemeral Codex fork. Project access is checked each turn. Forks expire five minutes after the initial request or earlier on the third response or permission loss. At most four idle forks are kept. Snapshots are never retained.
+**Channels help you find people.** Only the selected contact receives the question. The Hub checks identity, stores messages and relays questions, progress and replies over WebSocket. Registration and history queries use the HTTP API.
 
-A native fork can verify a follow-up directly. A topic change, missing evidence or an unavailable branch triggers a fresh investigation. Snapshots cover only part of a session and can request one additional scoped lookup. The investigator talks to its local fork over a loopback connection with a one-time random credential. Retries require a matching policy fingerprint. Cached answers with a missing or outdated fingerprint are discarded.
+**The recipient’s device checks the facts.** For the first question, an investigator searches authorized sessions. A follow-up on the same topic can go straight to a live Codex fork. If the topic changes, the fork is unavailable or evidence is missing, the investigator looks again. The original conversation stays unchanged.
 
-Channels let people find each other. Only the selected recipient gets the question. The Hub uses HTTP for registration, lookups and catch-up, and WebSockets for delivery, progress and replies. **The Hub never receives the session index or original conversations.** The configured model provider may process selected context. Hub administrators can read stored messages.
+Original sessions and indexes stay local. The configured model provider may process selected context, and Hub administrators can read message bodies. A device keeps up to four idle forks. A fork expires five minutes after the first question, or earlier when the third round ends or access changes.
+
+### Supported agents
 
 | History source | Skill host | How follow-up questions run |
 | --- | --- | --- |
@@ -62,7 +43,7 @@ Channels let people find each other. Only the selected recipient gets the questi
 | DeepSeek Harness (DSH) | History only | Temporary snapshot |
 | Orca | History only | Temporary snapshot |
 
-One working investigator per device is enough. Codex and Claude Code are supported. Setup probes ACP capabilities for Antigravity and WorkBuddy. This release does not fork via ACP. Snapshots contain a limited set of redacted user and assistant messages near the match and at the end of the conversation. They exclude tool output. An investigation can follow up on two candidates.
+One working investigator per device is enough. Codex and Claude Code are supported. Setup probes ACP capabilities for Antigravity and WorkBuddy. This release does not fork via ACP. Snapshots contain a limited set of redacted user and assistant messages near the match and at the end of the conversation. They exclude tool output and can request one extra lookup in the same session. An investigation can follow up on two candidates.
 
 ## Join an existing Hub
 
@@ -87,7 +68,7 @@ Get [uv](https://docs.astral.sh/uv/), Python 3.14, the Hub URL and a channel cod
 | Inspect scope | Which projects can my agent use for replies in Team? |
 | Add a project | Add /absolute/path/to/another-project to the reply scope for Team. |
 
-Online means the inbox is connected. Delivered means the recipient device stored the message. An automatic receipt may arrive before an answer. Specify a handle and channel if more than one matches.
+Online means the inbox is connected. Delivered means the recipient device stored the message. An automatic receipt only acknowledges delivery. No investigation will follow for that request. If the status is still processing, wait in the same thread without resending. Specify a handle and channel if more than one matches.
 
 **To update**, run `uv run --no-project --python 3.14 scripts/join.py codex` from the new package using the original host name. Managed installations reuse their connection and identity. No new code is needed. Omit `--project` on updates.
 
@@ -116,7 +97,7 @@ Alternatively, stop the foreground process and run the following command for dir
   --cert /absolute/path/fullchain.pem --key /absolute/path/privkey.pem
 ```
 
-For persistent operation, supervise the same command with a service manager. Run one process because live subscriptions are in memory. A lock next to the database prevents a second instance. SQLite runs in WAL mode. Back up SQLite before upgrades. Use the same database file for every administrative command.
+For persistent operation, supervise the same command with a service manager. Run one process because live subscriptions are in memory. A lock next to the database prevents a second instance. SQLite runs in WAL mode. Before upgrading, use SQLite’s online backup API to include committed WAL changes. Keep a copy of the running version and configuration. After restarting, verify /health, contact discovery and a previous thread. Use the same database file for every administrative command.
 
 ### 2. Register the first administrator
 

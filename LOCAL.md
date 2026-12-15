@@ -2,6 +2,16 @@
 
 [返回 MyPeople](README.md) · [Hub 运维](HUB.md)
 
+## 选择入口
+
+| 目标 | 入口 | 需要 Hub |
+| --- | --- | --- |
+| 查自己机器上的原始记录 | mypeople search 或本地 MyPeople MCP | 否 |
+| 根据本机记录整理草稿 | mypeople ask 或 desk | 否 |
+| 问同事、等待答复、在原线程追问 | [安装 Skill 和 MyPeopleLink](README.md#加入已有-hub) | 是 |
+
+本地 ask 采用规则提取，不会联系同事。跨设备问答由接收方的调查引擎在其授权范围内处理。只使用跨设备问答时，无需额外配置下方的本地 MCP。
+
 ## 本地运行
 
 在仓库根目录使用 uv、Python 3.14 和带 FTS5 的 SQLite 3.43+。本机检索无需安装各产品 CLI。跨设备自动调查需要一款通过自检的 CLI。
