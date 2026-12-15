@@ -59,6 +59,8 @@ Each receiving device needs one responder that passes the self-test. ✓ means s
 
 **Search and follow-up are independent.** Codex uses `thread/search`. With Orca enabled, cross-source queries can also use `orca search` to locate sessions from other authorized providers. WorkBuddy title search does not cover message bodies. Native forks require a verified parent and a matching responder. Cross-product checks use snapshots without switching accounts.
 
+The Agent decides whether it needs evidence. It can compose a direct reply without searching history. Local privacy checks run before delivery. Work facts, personal circumstances and past decisions still require evidence. Device delivery does not imply that a person read the message.
+
 **Follow-ups** stay in the same message thread for up to three rounds with 30 minutes per round from submission to the Hub, including queue time and a 40-second delivery reserve. The first wait lasts up to 15 seconds. The Agent then waits in 30-second intervals and reports the first pending update, stage changes and a reminder after a minute without an update. Hosts can also display MCP progress notifications. The 15-minute follow-up window starts after each reply or clarification. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
 
 **Two-way beta test** (2026-12-15). Both devices installed the same Skill package and used their own MyPeopleLink clients for direct messages. Times are single observations including model processing and message delivery.

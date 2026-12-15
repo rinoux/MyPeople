@@ -69,7 +69,7 @@ async def investigate(engine, folder, prompt, timeout, py, args):
                         "\nsteps 是已执行的步骤，禁止重复调用。优先根据已有结果给出 answer，"
                         "仅在证据不足时继续核验。只输出一个 JSON 对象。"
                         if history
-                        else "\n首次必须先输出检索工具请求，除非需要澄清。只输出一个 JSON 对象。"
+                        else "\n无需查证或需要澄清时在 answer 中保留对应前缀并自然回复，涉及事实核验时先请求检索。只输出一个 JSON 对象。"
                     )
                 with tempfile.TemporaryDirectory(dir=folder) as tmp:
                     raw = await asyncio.to_thread(

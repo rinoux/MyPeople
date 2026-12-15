@@ -1,6 +1,6 @@
 [project]
 name = "mypeople"
-version = "0.2.2"
+version = "0.2.5"
 description = "Local, read-only search over your AI work history"
 requires-python = ">=3.14,<3.15"
 dependencies = [

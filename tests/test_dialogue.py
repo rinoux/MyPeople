@@ -178,7 +178,42 @@ class TestDialogue(unittest.TestCase):
             )
         client.call.assert_not_called()
 
-    def test_no_search_only_for_clarification(self):
+    def test_direct_answer_uses_one_generation_without_review(self):
+        q = {
+            "round": 1,
+            "question": "你好呀，打个招呼顺便测一下 0.2.4 收发～",
+            "previous": [],
+        }
+        draft = "收到这条消息啦！"
+        phases = []
+        with patch(
+            "mypeople.runtime.execute", return_value="【直接答复】" + draft
+        ) as execute:
+            result, evidence, audit = runtime.run(
+                {"kind": "agy"}, {"sources": ["all"]}, q, progress=phases.append
+            )
+        execute.assert_called_once()
+        self.assertEqual(result.text, draft)
+        self.assertEqual(evidence, [])
+        self.assertEqual(audit["searches"], 0)
+        self.assertEqual(phases, [])
+
+    def test_direct_answer_keeps_output_checks(self):
+        from mypeople.investigation import investigate
+
+        with patch(
+            "mypeople.runtime.execute", return_value="【直接答复】https://example.org"
+        ) as execute:
+            result = investigate({"sources": ["all"]}, "你好", engine={"kind": "agy"})
+            self.assertEqual(result.kind, "insufficient")
+            execute.assert_called_once()
+        with (
+            patch("mypeople.runtime.execute", return_value="【直接答复】 "),
+            self.assertRaisesRegex(ValueError, "cli_empty"),
+        ):
+            runtime.run({"kind": "agy"}, {"sources": ["all"]}, "你好")
+
+    def test_clarification_without_search(self):
         engine = {"kind": "codex"}
         q = {"round": 1, "question": "进度如何？", "previous": []}
         policy = {"sources": ["codex"]}
