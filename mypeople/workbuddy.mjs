@@ -66,7 +66,7 @@ const server = createServer(async (req, res) => {
         headers: { "content-type": "application/json", accept: req.headers.accept || "*/*" },
         body_b64: body.toString("base64"),
       },
-      AbortSignal.timeout(50000),
+      AbortSignal.timeout(Math.max(1, deadline - Date.now())),
     );
     if (response.status >= 300 && response.status < 400) return res.writeHead(502).end();
     res.writeHead(response.status, {
@@ -221,7 +221,7 @@ async function run() {
 // A Python timeout or cancelled MCP may close the parent before the ACP request ends.
 const parent = process.ppid;
 const deadline =
-  Date.now() + Number(process.env.MYPEOPLE_WORKER_MS || (process.argv[3] === "--fork" ? 45000 : 60000));
+  Date.now() + Number(process.env.MYPEOPLE_WORKER_MS || 300000);
 const watchdog = setInterval(() => {
   if (process.ppid !== parent || parent === 1 || Date.now() >= deadline) {
     worker?.kill("SIGKILL");

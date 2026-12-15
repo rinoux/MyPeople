@@ -109,12 +109,16 @@ class TestReply(unittest.TestCase):
             self.assertIn("只读", investigate({}, q).text)
 
     def test_retries(self):
+        self.msg["created"] = 100
+        self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
+        self.client.conversation.return_value["server_time"] = 110
         self.client.reply.side_effect = [ValueError("offline"), None]
         with patch(
             "mypeople.responder.investigate", return_value=Result("answer", "ok")
         ) as m:
             self.assertFalse(process(self.client, self.db, self.config))
             self.db.execute("update jobs set retry=0")
+            self.client.conversation.return_value["server_time"] = 2000
             self.assertTrue(process(self.client, self.db, self.config))
             m.assert_called_once()
             self.assertEqual(
@@ -138,6 +142,7 @@ class TestReply(unittest.TestCase):
                 )
             )
             self.db.execute("update jobs set retry=0")
+            self.client.conversation.return_value["server_time"] = 2000
             self.assertTrue(process(self.client, self.db, self.config))
             self.client.reply.assert_called_once()
             self.assertEqual(
@@ -211,8 +216,8 @@ class TestReply(unittest.TestCase):
             if not clock[0]:
                 clock[0] = 1
                 return json.dumps({"events": [event], "message": None})
-            self.assertEqual(timeout, 20)
-            if clock[0] < 1800:
+            self.assertEqual(timeout, min(20, 1800 - clock[0]))
+            if clock[0] < 1780:
                 clock[0] += timeout
                 raise TimeoutError
             return json.dumps({"events": [event], "message": self.msg})
@@ -222,9 +227,88 @@ class TestReply(unittest.TestCase):
         with patch("mypeople.link.time.monotonic", side_effect=lambda: clock[0]):
             result = Link.wait_reply(self.client, "thread", 3, progress=progress.append)
         self.assertEqual(result["status"], "answered")
-        self.assertEqual(progress[-1]["elapsed"], 1801)
+        self.assertEqual(progress[-1]["elapsed"], 1781)
         ws.send.assert_called_once()
         self.client.send.assert_not_called()
+
+    def test_segmented_wait_preserves_original_deadline(self):
+        from unittest.mock import MagicMock
+
+        ws = MagicMock()
+        self.client.socket.return_value = MagicMock()
+        self.client.socket.return_value.__enter__.return_value = ws
+        events = [
+            {"seq": 1, "state": "sent", "detail": "", "created": 100},
+            {"seq": 2, "state": "processing", "detail": "search"},
+        ]
+        for age, reason in [(15, "processing"), (1800, "wait_expired")]:
+            ws.recv.side_effect = [
+                json.dumps({"events": events, "message": None}),
+                TimeoutError(),
+            ]
+            with patch("mypeople.link.time.time", return_value=100 + age):
+                result = Link.wait_reply(self.client, "t", 3, 15)
+            self.assertEqual(result["reason"], reason)
+            self.assertEqual(result["elapsed"], age)
+            self.assertEqual(result["progress"], "正在搜索会话")
+            self.assertEqual((result["thread"], result["after"]), ("t", 3))
+        self.client.send.assert_not_called()
+
+    def test_queue_wait_exceeds_ten_seconds(self):
+        from unittest.mock import MagicMock
+
+        self.client.socket.return_value = MagicMock()
+        ws = self.client.socket.return_value.__enter__.return_value
+        events = [
+            {"seq": 1, "state": "sent", "created": 100},
+            {"seq": 2, "state": "delivered"},
+        ]
+        ws.recv.side_effect = [
+            json.dumps({"server_time": 200, "events": events, "message": None}),
+            TimeoutError(),
+        ]
+        with patch("time.time", return_value=999999):
+            result = Link.wait_reply(self.client, "t", 3, 15)
+        self.assertGreater(ws.recv.call_args.kwargs["timeout"], 14)
+        self.assertEqual(result["elapsed"], 100)
+        self.assertEqual(result["reason"], "processing")
+        self.assertEqual(result["phase"], "delivered")
+
+    def test_queue_age_is_deducted_before_launch(self):
+        from mypeople.dialogue import DEADLINE, remaining
+
+        self.msg.update(created=100, tracked=True)
+        self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
+
+        def run(*args, **kwargs):
+            self.assertAlmostEqual(remaining(), 10, delta=1)
+            return Result("answer", "ok")
+
+        with patch("mypeople.responder.investigate", side_effect=run) as investigate:
+            self.client.conversation.return_value["server_time"] = 1850
+            process(self.client, self.db, self.config)
+            self.assertIsNone(DEADLINE.get())
+            self.db.execute("delete from jobs")
+            self.client.conversation.return_value["server_time"] = 1860
+            process(self.client, self.db, self.config)
+            investigate.assert_called_once()
+            self.client.call.assert_called_with(
+                "report", mid=3, state="failed", detail="queue_timeout"
+            )
+
+    def test_failure_reports_elapsed_and_last_phase(self):
+        self.client.call.return_value = {
+            "events": [
+                {"state": "sent", "created": 100},
+                {"state": "processing", "detail": "verify", "created": 101},
+                {"state": "failed", "detail": "model_timeout", "created": 402},
+            ]
+        }
+        result = Link.request_status(self.client, "t", 3)
+        self.assertEqual(
+            (result["reason"], result["elapsed"], result["last_phase"]),
+            ("model_timeout", 302, "verify"),
+        )
 
     def test_status_returns_phase(self):
         self.client.call.return_value = {

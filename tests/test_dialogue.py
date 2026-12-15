@@ -51,11 +51,11 @@ class TestDialogue(unittest.TestCase):
         now = int(time.time())
         with patch("mypeople.hub.time.time", return_value=now + 1790):
             reply = self.send("bob", "answer", "已核对", self.q)
-        with patch("mypeople.hub.time.time", return_value=now + 2089):
+        with patch("mypeople.hub.time.time", return_value=now + 2689):
             second = self.send("alice", "followup", "再核对时间", reply)
         with patch("mypeople.hub.time.time", return_value=now + 3850):
             clarification = self.send("bob", "clarify", "具体哪一天？", second)
-        with patch("mypeople.hub.time.time", return_value=now + 4150):
+        with patch("mypeople.hub.time.time", return_value=now + 4750):
             self.send("alice", "followup", "昨天", clarification, 409)
 
     def test_status_scope_limits_and_retries(self):

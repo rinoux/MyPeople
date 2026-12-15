@@ -9,7 +9,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from .dialogue import INVESTIGATION_SECONDS
+from .dialogue import INVESTIGATION_SECONDS, remaining
 from .onboard import write
 
 BUNDLED = {
@@ -337,7 +337,7 @@ class CodexRuntime(AgentRuntime):
                 "mcp_servers.history.args=" + json.dumps(args),
                 "mcp_servers.history.required=true",
                 'mcp_servers.history.default_tools_approval_mode="approve"',
-                f"mcp_servers.history.tool_timeout_sec={INVESTIGATION_SECONDS}",
+                f"mcp_servers.history.tool_timeout_sec={max(1, int(remaining(INVESTIGATION_SECONDS)))}",
             ]
         ):
             cmd.extend(["-c", setting])

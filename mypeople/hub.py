@@ -21,7 +21,7 @@ from starlette.websockets import WebSocketDisconnect
 
 # The Hub is also deployed as one standalone Python file.
 MAX_ROUNDS = 3
-WINDOW = 300
+WINDOW = 15 * 60
 MAX_QUESTION = 300
 
 
@@ -439,6 +439,10 @@ STAGES = {
     "declined": ("disabled", "not_allowed", "scope", "policy_changed"),
     "failed": (
         "timeout",
+        "queue_timeout",
+        "model_timeout",
+        "cli_exit",
+        "cli_empty",
         "investigation",
         "configuration",
         "authentication",
@@ -532,6 +536,7 @@ def snapshot(path, me, thread, mid):
                 "thread": thread,
                 "after": mid,
                 "events": events,
+                "server_time": int(time.time()),
                 "message": dict(message) if message else None,
             }
         )
@@ -590,6 +595,7 @@ def dispatch(path, token, data):
             return JSONResponse(
                 {
                     "messages": items[:50],
+                    "server_time": int(time.time()),
                     "more": len(items) > 50,
                     "after": items[min(49, len(items) - 1)]["id"] if items else after,
                 }

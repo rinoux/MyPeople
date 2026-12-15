@@ -18,6 +18,7 @@ from mcp.server.fastmcp import FastMCP
 
 from . import native as providers
 from .codex_fork import Codex
+from .dialogue import DEADLINE
 from .index import SOURCES, connect, identity, redact, sync
 from .live_fork import ask_owner
 from .native_fork import follow, seeded_answer
@@ -308,8 +309,8 @@ class History:
                 )
                 if not result.get("insufficient"):
                     self.remember(sid, None)
-        except sqlite3.Error, ValueError, OSError, subprocess.SubprocessError:
-            pass
+        except (sqlite3.Error, ValueError, OSError, subprocess.SubprocessError) as exc:
+            result["snapshot_failure"] = type(exc).__name__
         if result["route"] == "unavailable":
             result["unavailable"] = True
         return self.track("fork", result, evidence)
@@ -489,9 +490,9 @@ class History:
 if __name__ == "__main__":
     os.umask(0o077)
     folder = Path(sys.argv[1])
-    history = History(
-        folder, json.loads((folder / "scope.json").read_text(encoding="utf8"))
-    )
+    policy = json.loads((folder / "scope.json").read_text(encoding="utf8"))
+    DEADLINE.set(policy.get("deadline"))
+    history = History(folder, policy)
     server = FastMCP("history", log_level="WARNING")
     server.add_tool(history.search_history)
     server.add_tool(history.read_history)

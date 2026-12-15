@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .desk import requests_write
 from .dialogue import (
+    DEADLINE,
     FAILURES,
     INSUFFICIENT,
     INVESTIGATION_SECONDS,
@@ -102,6 +103,14 @@ def process(client, db, config):
             return
         if typed:
             audit["round"] = turn
+        age = (
+            max(0, page.get("server_time", int(time.time())) - msg["created"])
+            if "created" in msg
+            else 0
+        )
+        deadline = time.monotonic() + INVESTIGATION_SECONDS - age
+        if not answer and age >= INVESTIGATION_SECONDS:
+            return report("failed", "queue_timeout")
         report("accepted")
         if answer:
             result = Result.restore(answer, policy)
@@ -120,22 +129,26 @@ def process(client, db, config):
                     except ValueError, OSError:
                         log("progress_unavailable", detail)
 
-                if typed:
-                    dialogue = {
-                        "round": turn,
-                        "question": msg["body"],
-                        "previous": [
-                            {"kind": m["kind"], "text": m["body"]} for m in history[:-1]
-                        ],
-                    }
-                    key = (config, msg["sender"], msg.get("channel"), thread)
-                    result = manager.run(
-                        key, history, policy, engine, audit, dialogue, progress
-                    )
-                else:
-                    result = investigate(
-                        policy, msg["body"], progress, engine=engine, audit=audit
-                    )
+                with DEADLINE.set(deadline):
+                    if deadline <= time.monotonic():
+                        raise TimeoutError
+                    if typed:
+                        dialogue = {
+                            "round": turn,
+                            "question": msg["body"],
+                            "previous": [
+                                {"kind": m["kind"], "text": m["body"]}
+                                for m in history[:-1]
+                            ],
+                        }
+                        key = (config, msg["sender"], msg.get("channel"), thread)
+                        result = manager.run(
+                            key, history, policy, engine, audit, dialogue, progress
+                        )
+                    else:
+                        result = investigate(
+                            policy, msg["body"], progress, engine=engine, audit=audit
+                        )
                 if result.kind == "clarify" and (
                     not typed
                     or turn >= MAX_ROUNDS

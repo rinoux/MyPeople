@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from uuid import UUID
 
+from .dialogue import remaining
 from .runtime import agy_sessions, claude_output, command
 
 
@@ -42,7 +45,7 @@ async def agy_branch(exe, folder, parent):
         raise ValueError("acp closed")
 
     try:
-        async with asyncio.timeout(14):
+        async with asyncio.timeout(remaining(14)):
             caps = (
                 await call(1, "initialize", protocolVersion=1, clientCapabilities={})
             )["agentCapabilities"]["sessionCapabilities"]
@@ -60,6 +63,7 @@ async def agy_branch(exe, folder, parent):
 
 
 def agy_answer(cmd, folder, key, prompt):
+    end = time.monotonic() + remaining()
     before = agy_sessions()
     if key not in before:
         raise ValueError("missing parent")
@@ -73,11 +77,20 @@ def agy_answer(cmd, folder, key, prompt):
         raise ValueError("unverified fork")
     try:
         data = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+        seconds = end - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
         out = subprocess.check_output(
-            [*cmd, "--conversation", child, "--print-timeout", "32s"],
+            [
+                *cmd,
+                "--conversation",
+                child,
+                "--print-timeout",
+                f"{max(1, int(seconds) - 1)}s",
+            ],
             input=data.encode(),
             cwd=folder,
-            timeout=36,
+            timeout=seconds,
             stderr=-3,
         )
         results = []
@@ -124,7 +137,7 @@ def follow(engine, source, question):
         elif engine["kind"] == "claude":
             cmd.extend(["--resume", key, "--fork-session"])
             data = subprocess.check_output(
-                cmd, input=prompt.encode(), cwd=path, timeout=38, stderr=-3
+                cmd, input=prompt.encode(), cwd=path, timeout=remaining(), stderr=-3
             )
             events = [
                 json.loads(line) for line in data.splitlines() if line.startswith(b"{")
@@ -138,11 +151,16 @@ def follow(engine, source, question):
                 raise ValueError("missing fork")
             answer = claude_output(data)
         elif engine["kind"] == "workbuddy" and engine.get("prefix"):
+            seconds = remaining()
             answer = subprocess.check_output(
                 [*cmd, "--fork", key, str(path)],
                 input=prompt.encode(),
                 cwd=folder,
-                timeout=48,
+                timeout=seconds,
+                env={
+                    **os.environ,
+                    "MYPEOPLE_WORKER_MS": str(max(1, int(seconds * 1000) - 1000)),
+                },
                 stderr=-3,
             ).decode()
         else:
@@ -154,7 +172,6 @@ def follow(engine, source, question):
 
 def seeded_answer(engine, question, evidence):
     """Load only the authorized redacted transcript into a disposable DSH v4 seed."""
-    import time
     from compression import zstd
     from uuid import uuid4
 
@@ -221,7 +238,7 @@ def seeded_answer(engine, question, evidence):
                 cwd=folder,
                 input=prompt.encode(),
                 stderr=-3,
-                timeout=35,
+                timeout=remaining(),
             )
             .decode()
             .strip()

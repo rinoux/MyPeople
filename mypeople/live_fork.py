@@ -10,9 +10,11 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import copy_context
 from pathlib import Path
 
 from .codex_fork import Codex
+from .dialogue import remaining
 from .query import Library
 
 ERRORS = (OSError, EOFError, ValueError, KeyError, TypeError, queue.Empty)
@@ -47,10 +49,11 @@ class LiveFork:
     def follow(self, parent, question, allows, *, direct=False):
         if self.owner and (self.parent != parent or self.owner.proc.poll() is not None):
             self.close()
+        end = time.monotonic() + remaining()
         if not self.owner:
             self.tmp = tempfile.TemporaryDirectory(prefix="mypeople-fork-")
             self.owner = Codex(self.engine, self.tmp.name)
-        self.owner.deadline = time.monotonic() + 55
+        self.owner.deadline = end
         self.owner.check(parent, allows)
         continued = bool(self.child)
         if not continued:
@@ -99,7 +102,9 @@ class LiveFork:
                         return
 
             with stop, wake:
-                thread = threading.Thread(target=worker, daemon=True)
+                thread = threading.Thread(
+                    target=worker, daemon=True, context=copy_context()
+                )
                 thread.start()
                 try:
                     yield (listener.getsockname()[1], nonce)
@@ -120,7 +125,7 @@ def workspace_check(scope):
 
 def ask_owner(endpoint, parent):
     port, nonce = endpoint
-    with socket.create_connection(("127.0.0.1", port), timeout=60) as conn:
+    with socket.create_connection(("127.0.0.1", port), timeout=remaining()) as conn:
         conn.sendall(json.dumps([nonce, parent]).encode() + b"\n")
         with conn.makefile("rb") as f:
             result = json.loads(f.read(65536))

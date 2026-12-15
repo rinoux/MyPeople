@@ -27,8 +27,26 @@ class InvestigationTest(unittest.TestCase):
                 ) as execute:
                     with self.assertRaises(TimeoutError):
                         run({"kind": kind}, {"sources": ["all"]}, question)
-                    expected = 1800 if question else (150 if kind == "agy" else 65)
+                    expected = 1760 if question else (150 if kind == "agy" else 65)
                     self.assertEqual(execute.call_args.args[-1], expected)
+
+    def test_child_calls_share_remaining_budget(self):
+        from mypeople.dialogue import DEADLINE, remaining
+        from mypeople.runtime import snapshot_answer
+
+        with (
+            patch("time.monotonic", return_value=100),
+            patch("mypeople.runtime.execute") as execute,
+        ):
+            with DEADLINE.set(1000):
+                snapshot_answer(self.engine, "test", [])
+                self.assertEqual(execute.call_args.args[-1], 300)
+            with DEADLINE.set(107):
+                snapshot_answer(self.engine, "test", [])
+                self.assertEqual(execute.call_args.args[-1], 7)
+            with DEADLINE.set(99), self.assertRaises(TimeoutError):
+                remaining()
+            self.assertIsNone(DEADLINE.get())
 
     def test_only_tool_phases_leave_investigation(self):
         from mypeople.history_agent import measured

@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.request import getproxies
 
 from .capabilities import inspect_sources
-from .dialogue import INVESTIGATION_SECONDS, PHASES, Result
+from .dialogue import DEADLINE, INVESTIGATION_SECONDS, PHASES, Result, remaining
 from .engines import RUNTIMES, AgentRuntime, launcher
 from .reply_policy import codex_path
 
@@ -152,11 +152,12 @@ def run(engine, scope, question=None, progress=None):
         started = time.perf_counter()
         with live.serve(scope, question) if live else nullcontext() as endpoint:
             payload["live"] = endpoint
+            payload["deadline"] = DEADLINE.get()
             (folder / "scope.json").write_text(json.dumps(payload), encoding="utf8")
             timeout = (
                 (150 if engine["kind"] == "agy" else 65)
                 if probe
-                else INVESTIGATION_SECONDS
+                else remaining(INVESTIGATION_SECONDS)
             )
             with relay_phases(folder, progress) if progress else nullcontext():
                 answer = execute(engine, folder, prompt, timeout)
@@ -187,7 +188,9 @@ def run(engine, scope, question=None, progress=None):
             and d["route"] in ("native", "snapshot", "seed")
             for t, d in calls
         )
-        if not answer or (not searches and not clarification and not reused):
+        if not answer:
+            raise ValueError("cli_empty")
+        if not searches and not clarification and not reused:
             raise ValueError("no_search")
         snippets = [x["text"] for batch in reads for x in batch]
         snippets.extend(text for t, batch in calls if t == "evidence" for text in batch)
@@ -220,7 +223,11 @@ def run(engine, scope, question=None, progress=None):
                 {
                     "source": d["source"],
                     "route": d["route"],
-                    **({"fallback": d["fallback"]} if "fallback" in d else {}),
+                    **{
+                        key: d[key]
+                        for key in ("fallback", "snapshot_failure")
+                        if key in d
+                    },
                 }
                 for t, d in calls
                 if t == "fork"
@@ -303,6 +310,9 @@ def select_engine(host, settings):
                         "challenge",
                         "no_search",
                         "cli_failed",
+                        "cli_empty",
+                        "cli_exit",
+                        "model_timeout",
                         "version",
                     }
                     else type(exc).__name__
@@ -322,6 +332,9 @@ def check_engine(host, settings):
             "challenge": "历史检索或快照问答未通过样本校验，请检查 MCP 和模型响应",
             "no_search": "未调用历史检索工具，请检查 MCP 配置",
             "cli_failed": "CLI 未正常完成测试，请检查本机 CLI 能否正常答题",
+            "cli_empty": "CLI 没有输出有效答复，请检查本机模型响应",
+            "cli_exit": "CLI 异常退出，请检查本机 CLI 是否能正常启动并完成请求",
+            "model_timeout": "单次模型请求超时，请检查模型服务",
             "version": "无法识别 CLI 版本，请核对可执行文件",
             "TimeoutExpired": "自检超时，请检查 CLI 和模型服务连通性",
             "TimeoutError": "自检超时，请检查 CLI 和模型服务连通性",
@@ -442,6 +455,7 @@ def execute(engine, folder, prompt, timeout, *, snapshot=False):
         previous = agy_sessions()
         prompt = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     cmd = command(engine, folder, snapshot=snapshot)
+    timeout = remaining(timeout)
     desktop = engine["kind"] == "workbuddy" and AgentRuntime.select(engine).broker
     if desktop:
         env["MYPEOPLE_WORKER_MS"] = str(max(1, int(timeout * 1000) - 1000))
@@ -482,14 +496,14 @@ def execute(engine, folder, prompt, timeout, *, snapshot=False):
     if engine["kind"] == "claude":
         answer = claude_output(result.stdout)
         if result.returncode or not answer:
-            raise ValueError("cli_failed")
+            raise ValueError("cli_exit" if result.returncode else "cli_empty")
         return answer
     if result.returncode:
         if engine["kind"] == "dsh" and b"MISSING_CREDENTIAL" in (result.stderr or b""):
             raise ValueError("authentication")
         if engine["kind"] == "agy" and b"authentication" in result.stdout.lower():
             raise ValueError("authentication")
-        raise ValueError("cli_failed")
+        raise ValueError("cli_exit")
     if engine["kind"] == "codex":
         for line in result.stdout.splitlines():
             item = json.loads(line).get("item", {})
@@ -516,7 +530,7 @@ def execute(engine, folder, prompt, timeout, *, snapshot=False):
             or results[0].get("status") != "SUCCESS"
             or not isinstance(results[0].get("response"), str)
         ):
-            raise ValueError("cli_failed")
+            raise ValueError("cli_empty" if not results else "cli_failed")
         answer = results[0]["response"].strip()
     else:
         answer = result.stdout.decode().strip()
@@ -533,6 +547,6 @@ def snapshot_answer(engine, question, evidence):
             + json.dumps(
                 {"question": question, "history": evidence}, ensure_ascii=False
             ),
-            55 if engine["kind"] == "agy" else 30,
+            remaining(),
             snapshot=True,
         )

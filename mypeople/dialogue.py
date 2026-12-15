@@ -2,13 +2,33 @@
 
 import hashlib
 import json
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
 MAX_ROUNDS = 3
-WINDOW = 300
-INVESTIGATION_SECONDS = 1800
-REPLY_WAIT_SECONDS = INVESTIGATION_SECONDS + 40
+WINDOW = 15 * 60
+REPLY_WAIT_SECONDS = 30 * 60
+INVESTIGATION_SECONDS = REPLY_WAIT_SECONDS - 40
+STEP_SECONDS = 5 * 60
+FIRST_WAIT = 15
+NEXT_WAIT = 30
+
+# Monotonic clocks are shared by processes on this device, never across the Hub.
+DEADLINE = ContextVar("round_deadline", default=None)
+
+
+def remaining(limit=STEP_SECONDS):
+    end = DEADLINE.get()
+    if end is None:
+        return limit
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    return min(limit, left)
+
+
 PHASES = {
     "search": "正在搜索会话",
     "read": "正在查阅相关记录",
@@ -27,7 +47,11 @@ FAILURES = {
     "history_tool": "接收端历史检索工具调用失败",
     "database": "接收端本地数据库异常",
     "permission": "接收端本地访问权限不足",
-    "timeout": "接收端执行超时",
+    "timeout": "本轮调查时间已用完",
+    "queue_timeout": "等待接单时已用完调查时间",
+    "model_timeout": "单次模型调用超时",
+    "cli_exit": "接收端 CLI 异常退出",
+    "cli_empty": "接收端 CLI 未返回有效结果",
     "configuration": "接收端配置异常",
     "investigation": "接收端调查失败，未提供更具体的原因",
 }

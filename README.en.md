@@ -42,7 +42,7 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 **The initiating agent handles clarification.** On `needs_context` it can call `continue_contact` with a build number it may share from the current task. The background service does not supply missing information if the task has ended or permission is absent. Ordinary messages, manual replies and automatic receipts cannot trigger follow-ups.
 
-**Follow-ups can reuse evidence.** If records conflict, the sender can ask again in the same thread. The recipient matches the contact, channel and thread, then checks access again. A topic change or missing evidence triggers a fresh investigation. A thread allows up to three questions with five minutes to follow up after each response. Forks expire when that window closes, after the third round or when permissions change.
+**Follow-ups can reuse evidence.** If records conflict, the sender can ask again in the same thread. The recipient matches the contact, channel and thread, then checks access again. A topic change or missing evidence triggers a fresh investigation. A thread allows up to three questions with 15 minutes to follow up after each response. Forks expire when that window closes, after the third round or when permissions change.
 
 ### Supported agents
 
@@ -59,7 +59,7 @@ Each receiving device needs one responder that passes the self-test. ✓ means s
 
 **Search and follow-up are independent.** Codex uses `thread/search`. With Orca enabled, cross-source queries can also use `orca search` to locate sessions from other authorized providers. WorkBuddy title search does not cover message bodies. Native forks require a verified parent and a matching responder. Cross-product checks use snapshots without switching accounts.
 
-**Follow-ups** stay in the same message thread for up to three rounds with up to 30 minutes for each investigation plus 40 seconds for delivery. Once accepted, the tool waits automatically. Hosts that display MCP progress can show the current stage and elapsed time. The five-minute follow-up window starts after each reply or clarification. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
+**Follow-ups** stay in the same message thread for up to three rounds with 30 minutes per round from submission to the Hub, including queue time and a 40-second delivery reserve. The first wait lasts up to 15 seconds. The Agent then waits in 30-second intervals and reports the first pending update, stage changes and a reminder after a minute without an update. Hosts can also display MCP progress notifications. The 15-minute follow-up window starts after each reply or clarification. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
 
 **Two-way beta test** (2026-12-15). Both devices installed the same Skill package and used their own MyPeopleLink clients for direct messages. Times are single observations including model processing and message delivery.
 

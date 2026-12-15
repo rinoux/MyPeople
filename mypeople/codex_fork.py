@@ -8,11 +8,13 @@ import threading
 import time
 from urllib.request import getproxies
 
+from .dialogue import remaining
 from .engines import DISABLED, codex_restrictions
 
 
 class Codex:
     def __init__(self, engine, folder):
+        self.deadline = time.monotonic() + remaining()
         self.folder = str(folder)
         self.model = engine.get("model")
         cmd = [engine["exe"], "app-server", "--stdio"]
@@ -39,7 +41,6 @@ class Codex:
         )
         self.messages = queue.Queue()
         self.serial = 0
-        self.deadline = time.monotonic() + 70
         threading.Thread(target=self.reader, daemon=True).start()
         try:
             self.ask(
@@ -73,7 +74,10 @@ class Codex:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
-        line = self.messages.get(timeout=min(remaining, 35))
+        try:
+            line = self.messages.get(timeout=remaining)
+        except queue.Empty as exc:
+            raise TimeoutError from exc
         if not line:
             raise EOFError
         msg = json.loads(line)
