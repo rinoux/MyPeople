@@ -46,22 +46,30 @@
 
 ### 支持的 Agent
 
-每台接收设备只需一个通过自检的代答引擎。✓ 表示支持，`→` 表示优先使用前者，不可用时尝试后者。
+每台接收设备只需一个通过自检的代答引擎。✓ 表示支持，`→` 表示优先使用前者，不可用时尝试后者。最后一列列出实际验证范围。
 
-| Agent | 发问 | 后台代答 | 跨产品检索 | 会话搜索 | 上下文继承 | 多轮追问 |
-| --- | :---: | --- | :---: | --- | --- | :---: |
-| Codex | ✓ | Codex CLI | ✓ | 原生搜索 → 本地索引 | 原生 Fork → 快照 | ✓ |
-| Claude Code | ✓ | Claude Code CLI | ✓ | Orca 全文搜索 → 本地索引 | CLI Fork¹ → 快照 | ✓ |
-| Antigravity | ✓ | agy CLI | ✓ | 原生全文索引 → 本地索引 | CLI 会话 ACP Fork → 快照 | ✓ |
-| WorkBuddy | ✓ | 桌面 ACP / CodeBuddy CLI | ✓ | 桌面标题 → 本地索引 | 桌面内置 CLI Fork → 快照 | ✓ |
-| DeepSeek Harness | ✓ | dsh headless | ✓ | 原生全文索引² → 本地索引 | 脱敏会话导入² → 快照 | ✓ |
-| Orca | ✓ | 指定 Agent | ✓ | Orca 全文搜索 → 本地索引 | 委托底层 Agent → 快照 | ✓ |
+| Agent | 发问 | 后台代答 | 跨产品检索 | 会话搜索 | 上下文继承 | 多轮追问 | 内测验证（2026-12-15） |
+| --- | :---: | --- | :---: | --- | --- | :---: | --- |
+| Codex | ✓ | Codex CLI | ✓ | 原生搜索 → 本地索引 | 原生 Fork → 快照 | ✓ | 原生搜索、分叉答题和回收通过 |
+| Claude Code | ✓ | Claude Code CLI | ✓ | Orca 全文搜索 → 本地索引 | CLI Fork¹ → 快照 | ✓ | Fork 请求遇到 HTTP 429，未验证回答 |
+| Antigravity | ✓ | agy CLI | ✓ | 原生全文索引 → 本地索引 | CLI 会话 ACP Fork → 快照 | ✓ | 全文搜索、ACP 分叉答题及回收通过 |
+| WorkBuddy | ✓ | 桌面 ACP / CodeBuddy CLI | ✓ | 桌面标题 → 本地索引 | 桌面内置 CLI Fork → 快照 | ✓ | 标题搜索和分叉答题通过，跨设备代答有失败 |
+| DeepSeek Harness | ✓ | dsh headless | ✓ | 原生全文索引² → 本地索引 | 脱敏会话导入² → 快照 | ✓ | 合成会话答题通过，持久索引用样本验证 |
+| Orca | ✓ | 指定 Agent | ✓ | Orca 全文搜索 → 本地索引 | 委托底层 Agent → 快照 | ✓ | 真实搜索通过，委托分叉仅做了自动化测试 |
 
 **搜索和追问分别选择方案。** Codex 通过 `thread/search` 搜索。跨来源查询启用 Orca 时，还可用 `orca search` 定位其他已授权来源的会话。WorkBuddy 的标题查询不支持正文全文检索。只有代答引擎与历史所属 Agent 一致且能验证原会话时才尝试原生分叉。跨产品核验用快照，不自动切换模型账号。
 
 **多轮追问**在同一消息线程内进行，首问起 5 分钟内最多 3 轮。使用快照时可以沿用上轮选中的会话重新取证。
 
-**跨 Agent 实测**　Windows 设备向运行 WorkBuddy 5.13.1 的 Mac 提了三个工作问题。Mac 通过只读 MCP 检索 Codex 历史，用快照核验，三次答复均与原记录一致。这里的 Windows 设备只负责提问。
+**双向内测**（2026-12-15）两台设备安装了同一份 Skill 包，通过各自的 MyPeopleLink 私聊。以下是单次耗时，包含模型处理和消息往返。
+
+| 提问端 → 代答端 | 问题 | 实际结果 |
+| --- | --- | --- |
+| Mac → Windows · Codex | 上次安装时用的什么连接方式？ | 39.6 秒。原生搜索并 Fork，答复与历史记录一致。 |
+| Windows → Mac · WorkBuddy | 某缺陷为什么没通过首次验收？ | 无编号时约 112 秒返回 `cli_failed`。 |
+| Windows → Mac · WorkBuddy | 补上缺陷编号，再问验收原因 | 90.0 秒。查到当时测的是修复前版本，未查到修复后的验收结论。 |
+
+带编号的请求检索耗时 37.9 秒，其中三次 Codex 原生搜索合计 31.6 秒。两次提问的措辞也有变化，尚不能确定首测失败的原因。
 
 **安装参数**按表中顺序为 `codex`、`claude`、`agy`、`workbuddy`、`dsh`。Orca 需要指定实际使用的 Agent，例如 `orca --via codex`。安装器向本地 Orca 确认该 Agent 已安装，然后配置它的共享 Skill 和工具。DSH 通过 Skill 内的脚本连接 MyPeopleLink，需要允许执行该脚本。其他宿主直接加载 MCP 配置。
 

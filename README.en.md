@@ -46,22 +46,30 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 ### Supported agents
 
-Each receiving device needs one responder that passes the self-test. ✓ means supported. `→` means MyPeople tries the first method and falls back to the second if needed.
+Each receiving device needs one responder that passes the self-test. ✓ means supported. `→` means MyPeople tries the first method and falls back to the second if needed. The final column records the scope of verification.
 
-| Agent | Ask | Responder | Cross-agent search | Session search | Context inheritance | Follow-ups |
-| --- | :---: | --- | :---: | --- | --- | :---: |
-| Codex | ✓ | Codex CLI | ✓ | Native search → local index | Native fork → snapshot | ✓ |
-| Claude Code | ✓ | Claude Code CLI | ✓ | Orca search → local index | CLI fork¹ → snapshot | ✓ |
-| Antigravity | ✓ | agy CLI | ✓ | Built-in FTS → local index | ACP fork for CLI chats → snapshot | ✓ |
-| WorkBuddy | ✓ | Desktop ACP / CodeBuddy CLI | ✓ | Desktop titles → local index | Bundled CLI fork → snapshot | ✓ |
-| DeepSeek Harness | ✓ | dsh headless | ✓ | Built-in FTS² → local index | Redacted seed² → snapshot | ✓ |
-| Orca | ✓ | Selected agent | ✓ | Orca search → local index | Delegate to provider → snapshot | ✓ |
+| Agent | Ask | Responder | Cross-agent search | Session search | Context inheritance | Follow-ups | Beta checks (2026-12-15) |
+| --- | :---: | --- | :---: | --- | --- | :---: | --- |
+| Codex | ✓ | Codex CLI | ✓ | Native search → local index | Native fork → snapshot | ✓ | Native search, forked answer and cleanup passed |
+| Claude Code | ✓ | Claude Code CLI | ✓ | Orca search → local index | CLI fork¹ → snapshot | ✓ | HTTP 429 during fork test. Answer unverified |
+| Antigravity | ✓ | agy CLI | ✓ | Built-in FTS → local index | ACP fork for CLI chats → snapshot | ✓ | Full-text search, ACP fork, answer and cleanup passed |
+| WorkBuddy | ✓ | Desktop ACP / CodeBuddy CLI | ✓ | Desktop titles → local index | Bundled CLI fork → snapshot | ✓ | Title search and fork passed. Cross-device reply failed in one test |
+| DeepSeek Harness | ✓ | dsh headless | ✓ | Built-in FTS² → local index | Redacted seed² → snapshot | ✓ | Answered from synthetic history. Persistent index tested with fixtures |
+| Orca | ✓ | Selected agent | ✓ | Orca search → local index | Delegate to provider → snapshot | ✓ | Live search passed. Delegated fork tested with mocks only |
 
 **Search and follow-up are independent.** Codex uses `thread/search`. With Orca enabled, cross-source queries can also use `orca search` to locate sessions from other authorized providers. WorkBuddy title search does not cover message bodies. Native forks require a verified parent and a matching responder. Cross-product checks use snapshots without switching accounts.
 
 **Follow-ups** stay in the same message thread for up to three rounds within five minutes of the first question. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
 
-**Cross-agent test.** A Windows device sent three work questions to a Mac running WorkBuddy 5.13.1. The Mac searched Codex history through read-only MCP tools and checked snapshots. All three replies matched the original records. Windows was only tested as the sender.
+**Two-way beta test** (2026-12-15). Both devices installed the same Skill package and used their own MyPeopleLink clients for direct messages. Times are single observations including model processing and message delivery.
+
+| Sender → responder | Question | Observed result |
+| --- | --- | --- |
+| Mac → Windows · Codex | Which connection method was used during setup? | 39.6 s. A native search and fork produced an answer consistent with the record. |
+| Windows → Mac · WorkBuddy | Why did the first acceptance test fail? | Without an issue ID, the request returned `cli_failed` after about 112 s. |
+| Windows → Mac · WorkBuddy | Asked again with the issue ID | 90.0 s. The test used a pre-fix build. No post-fix acceptance result was found. |
+
+Search took 37.9 s on the second request, including 31.6 s across three native Codex searches. The wording also changed, so the cause of the first failure remains unconfirmed.
 
 **Installer arguments** in table order are `codex`, `claude`, `agy`, `workbuddy`, `dsh`. For Orca, specify the agent running your chat, e.g. `orca --via codex`. Setup checks the local Orca inventory and configures that agent’s shared Skill and tools. DSH needs permission to run the Skill’s MyPeopleLink script. Other hosts load the MCP configuration directly.
 
