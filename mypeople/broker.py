@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -98,7 +99,7 @@ async def investigate(engine, folder, prompt, timeout, py, args):
                     args["alternatives"] = args["alternatives"][:2]
                 result = await session.call_tool(name, args)
                 if result.isError:
-                    raise ValueError("history request failed")
+                    raise ValueError("history_tool")
                 history.append(
                     {
                         "action": action,
@@ -110,6 +111,6 @@ async def investigate(engine, folder, prompt, timeout, py, args):
         cause = exc
         while isinstance(cause, ExceptionGroup) and len(cause.exceptions) == 1:
             cause = cause.exceptions[0]
-        if isinstance(cause, ValueError):
+        if isinstance(cause, (ValueError, TimeoutError, subprocess.TimeoutExpired)):
             raise cause from exc
         raise ValueError("cli_failed") from exc

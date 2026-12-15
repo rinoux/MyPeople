@@ -71,6 +71,8 @@ class Investigation:
         if self.branch and self.branch.engine != engine:
             self.close()
         if engine and not self.policy.get("local_only"):
+            if progress and self.branch and self.branch.child:
+                progress("verify")
             result = self.direct(dialogue, audit)
             if result:
                 if progress:
@@ -119,8 +121,7 @@ class InvestigationManager:
                 item.mid = history[-1]["id"]
                 return item
             item.close()
-        remaining = min(WINDOW, history[0]["created"] + WINDOW - time.time())
-        return Investigation(policy, time.monotonic() + remaining, history[-1]["id"])
+        return Investigation(policy, 0, history[-1]["id"])
 
     def run(self, key, history, policy, engine, audit, dialogue, progress):
         item = self.take(key, history, policy)
@@ -130,8 +131,8 @@ class InvestigationManager:
                 result.kind == "answer"
                 and dialogue["round"] < MAX_ROUNDS
                 and item.candidate
-                and item.expires > time.monotonic()
             ):
+                item.expires = time.monotonic() + WINDOW
                 with self.lock:
                     old = self.idle.pop(key, None)
                     if len(self.idle) >= self.capacity:
@@ -201,9 +202,13 @@ def investigate(
         or requests_write(question)
     ):
         return Result("declined", "仅支持简短的只读问题，不能提供私密信息或执行操作。")
-    if not engine or policy.get("local_only"):
+    if policy.get("local_only"):
+        return Result("receipt", "接收端已设置为仅收件，不会自动检索历史或回答。")
+    if not engine:
         return Result("receipt", RECEIPT)
-    answer, snippets, stats = run_agent(engine, policy, dialogue or question)
+    answer, snippets, stats = run_agent(
+        engine, policy, dialogue or question, progress=progress
+    )
     if audit is not None:
         audit.update(stats)
     if progress:

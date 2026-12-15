@@ -42,7 +42,7 @@ class TestLive(unittest.TestCase):
             "mypeople.investigation.investigate", side_effect=investigate
         ) as full:
             for i in (1, 2, 3):
-                history.append({"id": i, "created": time.time()})
+                history.append({"id": i, "created": time.time() - 1790})
                 audit = {"id": i}
                 self.manager.run(
                     self.key,

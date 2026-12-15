@@ -42,7 +42,7 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 **The initiating agent handles clarification.** On `needs_context` it can call `continue_contact` with a build number it may share from the current task. The background service does not supply missing information if the task has ended or permission is absent. Ordinary messages, manual replies and automatic receipts cannot trigger follow-ups.
 
-**Follow-ups can reuse evidence.** If records conflict, the sender can ask again in the same thread. The recipient matches the contact, channel and thread, then checks access again. A topic change or missing evidence triggers a fresh investigation. A thread allows up to three questions within five minutes of the first. Forks expire when that window closes, after the third round or when permissions change.
+**Follow-ups can reuse evidence.** If records conflict, the sender can ask again in the same thread. The recipient matches the contact, channel and thread, then checks access again. A topic change or missing evidence triggers a fresh investigation. A thread allows up to three questions with five minutes to follow up after each response. Forks expire when that window closes, after the third round or when permissions change.
 
 ### Supported agents
 
@@ -59,7 +59,7 @@ Each receiving device needs one responder that passes the self-test. ✓ means s
 
 **Search and follow-up are independent.** Codex uses `thread/search`. With Orca enabled, cross-source queries can also use `orca search` to locate sessions from other authorized providers. WorkBuddy title search does not cover message bodies. Native forks require a verified parent and a matching responder. Cross-product checks use snapshots without switching accounts.
 
-**Follow-ups** stay in the same message thread for up to three rounds within five minutes of the first question. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
+**Follow-ups** stay in the same message thread for up to three rounds with up to 30 minutes for each investigation plus 40 seconds for delivery. Once accepted, the tool waits automatically. Hosts that display MCP progress can show the current stage and elapsed time. The five-minute follow-up window starts after each reply or clarification. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
 
 **Two-way beta test** (2026-12-15). Both devices installed the same Skill package and used their own MyPeopleLink clients for direct messages. Times are single observations including model processing and message delivery.
 
@@ -75,7 +75,7 @@ Search took 37.9 s on the second request, including 31.6 s across three native C
 
 **WorkBuddy desktop** requires Node.js 22+. When setup detects the standard macOS installation, keep the app running and signed in. No separate CodeBuddy CLI login is needed. The model may differ from the one selected in the chat window. Other platforms and Macs without a detected standard installation use a separately signed-in CodeBuddy CLI. A desktop connection failure never triggers an account switch.
 
-**The responder self-test** prints `MyPeople CLI ready` on success. If it fails, the device sends receipts only and does not switch to another product.
+**Responder self-test.** On failure, setup prints `MYPEOPLE_ENGINE_FAILED`, the host and the reason, then exits before registration. Existing settings remain unchanged. Fix the reported issue and rerun setup.
 
 **Both routes support follow-ups.** A native fork keeps the original context in a temporary branch, potentially including unredacted tool output. A snapshot gives a separate agent redacted messages near the match and the latest messages, excluding tool output. It can request one more lookup. A follow-up can reuse the session reference to retrieve fresh evidence. Neither route writes to the original chat.
 
@@ -96,15 +96,18 @@ Get [uv](https://docs.astral.sh/uv/), Python 3.14, the Hub URL and a channel cod
      --url https://hub.example.org --project /absolute/path/to/project
    ```
 
-2. Enter the code at the hidden terminal prompt, then confirm your display name and handle. For a private CA, add `--ca /absolute/path/ca.pem`. Setup configures MyPeopleLink and starts the inbox at login. `MyPeople CLI ready` means automatic investigation is available. `MYPEOPLE_RECEIPT_ONLY` means messaging and acknowledgements still work.
+2. Enter the code at the hidden terminal prompt, then confirm your display name and handle. For a private CA, add `--ca /absolute/path/ca.pem`. Setup configures MyPeopleLink and starts the inbox at login. `MyPeople CLI ready` means automatic investigation is available.
 3. Reload the host. Ask it to “List my MyPeople contacts.” Include a project, symptom, build or date in your first question.
 
 | Goal | Try saying |
 | --- | --- |
 | Check a test | Ask Alice which build she used to retest yesterday’s export timeout. |
 | Check a pending answer | Has Alice replied? Check the same thread. |
+| Check versions | Which MyPeople Skill versions are members of Team using? |
 | Inspect scope | Which projects can my agent use for replies in Team? |
 | Add a project | Add /absolute/path/to/another-project to the reply scope for Team. |
+
+Each install or update refreshes the registered version across all joined channels. Different versions on multiple devices appear separately. Older clients show up as unreported. Upgrade the Hub first.
 
 Online means the inbox is connected. Delivered means the recipient device stored the message. An automatic receipt only acknowledges delivery. No investigation will follow for that request. If the status is still processing, wait in the same thread without resending. Specify a handle and channel if more than one matches.
 

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import tomlkit
 
+from .dialogue import REPLY_WAIT_SECONDS
+
 HOSTS = {
     "dsh": (".dsh/skills", ".mypeople/dsh.json"),
     "codex": (".codex/skills", ".codex/config.toml"),
@@ -71,6 +73,10 @@ def configure(host, params, *, check=False):
     if check:
         return
     entry.update(command=params[0], args=params[1:] + ["--send"])
+    if host == "codex":
+        entry["tool_timeout_sec"] = max(
+            entry.get("tool_timeout_sec", 0), REPLY_WAIT_SECONDS + 60
+        )
     if host in ("workbuddy", "claude"):
         entry["type"] = "stdio"
     servers[name] = entry

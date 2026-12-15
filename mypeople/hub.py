@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS invitation_owners(
  owner TEXT NOT NULL REFERENCES users(handle));
 CREATE TABLE IF NOT EXISTS devices(
  handle TEXT REFERENCES users(handle), device_id TEXT, skill_revision TEXT NOT NULL,
- registered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(handle,device_id));
+ registered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, skill_version TEXT, PRIMARY KEY(handle,device_id));
 CREATE TABLE IF NOT EXISTS channels(name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS members(
  channel TEXT REFERENCES channels(name),handle TEXT REFERENCES users(handle),PRIMARY KEY(channel,handle));
@@ -97,6 +97,10 @@ def initialize(path):
     with closing(connect(path)) as db:
         db.execute("pragma journal_mode=WAL")
         db.executescript(SCHEMA)
+        if "skill_version" not in {
+            r[1] for r in db.execute("pragma table_info(devices)")
+        }:
+            db.execute("alter table devices add column skill_version text")
         if "channel" not in {r[1] for r in db.execute("pragma table_info(messages)")}:
             db.execute(
                 "alter table messages add column channel text references channels(name)"
@@ -204,8 +208,24 @@ def directory(db, me, scope):
             (me, me),
         ):
             people.setdefault(h, {"handle": h, "name": name, "channels": []})
+    # Read from devices so an update is visible in every shared channel immediately.
+    visible = [me, *(h for h, person in people.items() if person["channels"])]
+    versions = {h: [] for h in visible}
+    for handle, version in db.execute(
+        """select distinct handle, skill_version from devices
+        where handle in (select value from json_each(?)) order by handle, skill_version""",
+        (json.dumps(visible),),
+    ):
+        versions[handle].append(version)
+    for h in visible[1:]:
+        people[h]["skill_versions"] = versions[h]
     return JSONResponse(
-        {"me": me, "channels": mine, "contacts": [people[k] for k in sorted(people)]}
+        {
+            "me": me,
+            "skill_versions": versions[me],
+            "channels": mine,
+            "contacts": [people[k] for k in sorted(people)],
+        }
     )
 
 
@@ -216,8 +236,18 @@ def shared_channel(db, code):
     ).fetchone()
 
 
-def accept(db, me, code):
+def accept(db, me, data):
+    code = data["code"]
     db.execute("begin immediate")
+    if "device_id" in data or "skill_version" in data:
+        if not valid_version(data):
+            return error(400)
+        # A stale host must not replace a newer device registration.
+        if not db.execute(
+            "select 1 from devices where handle=? and device_id=? and skill_version=?",
+            (me, data["device_id"], data["skill_version"]),
+        ).fetchone():
+            return error(409)
     shared = shared_channel(db, code)
     if shared:
         db.execute("insert or ignore into members values(?,?)", (shared[0], me))
@@ -348,11 +378,21 @@ def enroll(db, user, token, data, now):
     return None
 
 
+def valid_version(data):
+    return (
+        isinstance(data.get("device_id"), str)
+        and re.fullmatch("[0-9a-f]{32}", data["device_id"])
+        and isinstance(data.get("skill_version"), str)
+        and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", data["skill_version"])
+    )
+
+
 def register(db, token, data):
     fields = {"action", "handle", "device_id", "skill_revision"}
     if (
         not fields <= data.keys()
-        or data.keys() - fields - {"invite", "name"}
+        or data.keys() - fields - {"invite", "name", "skill_version"}
+        or ("skill_version" in data and not valid_version(data))
         or not all(isinstance(v, str) for v in data.values())
     ):
         return error(400)
@@ -376,12 +416,18 @@ def register(db, token, data):
         if failure:
             return failure
     db.execute(
-        """insert into devices values(?,?,?,?,?) on conflict(handle,device_id) do update set
-      skill_revision=excluded.skill_revision,updated_at=excluded.updated_at""",
-        (user, device, revision, now, now),
+        """insert into devices(handle,device_id,skill_revision,registered_at,updated_at,skill_version)
+        values(?,?,?,?,?,?) on conflict(handle,device_id) do update set
+        skill_revision=excluded.skill_revision,updated_at=excluded.updated_at,
+        skill_version=excluded.skill_version""",
+        (user, device, revision, now, now, data.get("skill_version")),
     )
     return JSONResponse(
-        {"handle": user, "device_id": device, "skill_revision": revision}
+        {
+            k: data[k]
+            for k in ("handle", "device_id", "skill_revision", "skill_version")
+            if k in data
+        }
     )
 
 
@@ -389,9 +435,23 @@ STAGES = {
     "sent": ("",),
     "delivered": ("",),
     "accepted": ("",),
-    "processing": ("search", "generate"),
+    "processing": ("search", "read", "verify", "review", "generate"),
     "declined": ("disabled", "not_allowed", "scope", "policy_changed"),
-    "failed": ("timeout", "investigation", "configuration"),
+    "failed": (
+        "timeout",
+        "investigation",
+        "configuration",
+        "authentication",
+        "desktop_unavailable",
+        "rate_limit",
+        "isolation",
+        "cli_failed",
+        "no_search",
+        "invalid_output",
+        "history_tool",
+        "database",
+        "permission",
+    ),
     "clarified": ("",),
     "answered": ("",),
 }
@@ -409,8 +469,14 @@ def record(db, mid, state, detail=""):
             return
         if list(STAGES).index(state) < list(STAGES).index(last[0]):
             return
-        if last[0] == state == "processing" and last[1] == "generate":
-            return
+        if last[0] == state == "processing":
+            if last[1] in ("generate", detail):
+                return
+            # A second lookup after reviewing a result must become the latest phase.
+            db.execute(
+                "delete from events where mid=? and state='processing' and detail=?",
+                (mid, detail),
+            )
     db.execute(
         "insert or ignore into events(mid,state,detail,created) values(?,?,?,?)",
         (mid, state, detail, int(time.time())),
@@ -488,7 +554,7 @@ def dispatch(path, token, data):
         if not isinstance(scope, str):
             return error(400)
         if op == "join" and isinstance(data.get("code"), str):
-            return accept(db, me, data["code"])
+            return accept(db, me, data)
         if op == "contacts":
             return directory(db, me, scope)
         thread = data.get("thread", "")
@@ -610,17 +676,13 @@ def send_message(db, me, data, thread, scope):
         return error(400)
     if prior is not None:
         last = db.execute(
-            """select id,recipient,kind,round_no from messages left join dialogue on mid=id
+            """select id,recipient,kind,round_no,created from messages left join dialogue on mid=id
             where thread=? order by id desc limit 1""",
             (thread,),
         ).fetchone()
-        age = 0
-        if kind == "followup":
-            root = db.execute(
-                "select created from messages where thread=? order by id limit 1",
-                (thread,),
-            ).fetchone()
-            age = int(time.time()) - root["created"]
+        if not last:
+            return error(409)
+        age = int(time.time()) - last["created"]
         turn_no = advance(last, prior, me, kind, age)
         if turn_no is None:
             return error(409)
@@ -693,6 +755,13 @@ def app(path):
                 if result.status_code != 200:
                     return await ws.close(code=1008)
                 payload = json.loads(result.body)
+                if not data.get("phases"):
+                    for item in payload["events"]:
+                        if (
+                            item["state"] == "processing"
+                            and item["detail"] != "generate"
+                        ):
+                            item["detail"] = "search"
                 await ws.send_json(payload)
                 if payload["message"] or (
                     payload["events"]

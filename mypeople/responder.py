@@ -10,7 +10,14 @@ from contextlib import closing
 from pathlib import Path
 
 from .desk import requests_write
-from .dialogue import INSUFFICIENT, MAX_QUESTION, MAX_ROUNDS, Result
+from .dialogue import (
+    FAILURES,
+    INSUFFICIENT,
+    INVESTIGATION_SECONDS,
+    MAX_QUESTION,
+    MAX_ROUNDS,
+    Result,
+)
 from .index import SOURCES, connect, sync
 from .investigation import InvestigationManager, investigate, private
 from .onboard import write
@@ -30,7 +37,7 @@ def process(client, db, config):
           order by i.id limit 1
           on conflict(id) do update set attempts=excluded.attempts,retry=excluded.retry
           returning id,answer,attempts""",
-            (now + 300, now),
+            (now + INVESTIGATION_SECONDS + 180, now),
         ).fetchone()
     if not row:
         return False
@@ -108,10 +115,11 @@ def process(client, db, config):
                 engine = json.loads(file.read_text()) if file.exists() else None
 
                 def progress(detail):
-                    report("processing", detail)
+                    try:
+                        report("processing", detail)
+                    except ValueError, OSError:
+                        log("progress_unavailable", detail)
 
-                if engine and not policy.get("local_only"):
-                    progress("search")
                 if typed:
                     dialogue = {
                         "round": turn,
@@ -146,26 +154,23 @@ def process(client, db, config):
                 TypeError,
                 AttributeError,
             ) as exc:
+                if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+                    reason = "timeout"
+                elif isinstance(exc, json.JSONDecodeError):
+                    reason = "invalid_output"
+                elif isinstance(exc, sqlite3.Error):
+                    reason = "database"
+                elif isinstance(exc, PermissionError):
+                    reason = "permission"
+                elif type(exc) is ValueError and str(exc) in FAILURES:
+                    reason = str(exc)
+                else:
+                    reason = "investigation"
                 audit["failure"] = (
-                    str(exc)
-                    if type(exc) is ValueError
-                    and str(exc)
-                    in {
-                        "no_search",
-                        "cli_failed",
-                        "isolation",
-                        "authentication",
-                        "rate_limit",
-                    }
-                    else type(exc).__name__
+                    reason if reason != "investigation" else type(exc).__name__
                 )
                 write(file.with_suffix(".last.json"), json.dumps(audit).encode())
-                return report(
-                    "failed",
-                    "timeout"
-                    if isinstance(exc, subprocess.TimeoutExpired)
-                    else "investigation",
-                )
+                return report("failed", reason)
             with db:
                 db.execute(
                     "update jobs set answer=? where id=?", (result.encode(policy), mid)

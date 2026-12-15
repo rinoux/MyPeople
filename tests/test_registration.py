@@ -144,7 +144,16 @@ class RegistrationTest(unittest.TestCase):
             with patch("sys.stdin", StringIO(code + "\n小张\nZhang\n")):
                 self.assertEqual(install(args), ("zhang", "install"))
             self.assertNotIn(code, args.profile.read_text())
-            self.assertEqual(owner.contacts("工作")["contacts"][0]["name"], "小张")
+            from mypeople.link import SKILL_VERSION
+
+            member = owner.contacts("工作")["contacts"][0]
+            self.assertEqual(member["name"], "小张")
+            self.assertEqual(member["skill_versions"], [SKILL_VERSION])
+            with patch("mypeople.skill.SKILL_VERSION", "1.5.2"):
+                self.assertEqual(install(args), ("zhang", "unchanged"))
+            self.assertEqual(
+                owner.contacts("工作")["contacts"][0]["skill_versions"], ["1.5.2"]
+            )
             owner.channel_code("工作", "rotate")
             self.assertNotEqual(file.read_text().strip(), code)
             owner.channel_code("工作", "revoke")

@@ -7,6 +7,30 @@ from typing import Literal
 
 MAX_ROUNDS = 3
 WINDOW = 300
+INVESTIGATION_SECONDS = 1800
+REPLY_WAIT_SECONDS = INVESTIGATION_SECONDS + 40
+PHASES = {
+    "search": "正在搜索会话",
+    "read": "正在查阅相关记录",
+    "verify": "正在结合会话核对你的问题",
+    "review": "正在分析检索结果",
+    "generate": "正在检查答复",
+}
+FAILURES = {
+    "authentication": "接收端登录校验失败",
+    "desktop_unavailable": "接收端无法连接桌面服务",
+    "rate_limit": "模型服务限流",
+    "isolation": "工具隔离校验失败",
+    "cli_failed": "接收端 CLI 执行失败",
+    "no_search": "没有有效的检索或答复",
+    "invalid_output": "模型或工具返回的数据格式异常",
+    "history_tool": "接收端历史检索工具调用失败",
+    "database": "接收端本地数据库异常",
+    "permission": "接收端本地访问权限不足",
+    "timeout": "接收端执行超时",
+    "configuration": "接收端配置异常",
+    "investigation": "接收端调查失败，未提供更具体的原因",
+}
 MAX_QUESTION = 300
 
 

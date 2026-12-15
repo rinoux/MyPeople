@@ -34,6 +34,35 @@ class TestReply(unittest.TestCase):
         self.client = Mock()
         self.client.conversation.return_value = {"messages": [self.msg]}
 
+    def test_long_investigation_is_not_claimed_twice(self):
+        def slow(*args, **kwargs):
+            with patch("mypeople.responder.time.time", return_value=2799):
+                self.assertFalse(process(self.client, self.db, self.config))
+            return Result("answer", "ok")
+
+        with (
+            patch("mypeople.responder.time.time", return_value=1000),
+            patch("mypeople.responder.investigate", side_effect=slow),
+        ):
+            self.assertTrue(process(self.client, self.db, self.config))
+        self.client.reply.assert_called_once()
+
+    def test_failure_reports_only_known_details(self):
+        self.msg["tracked"] = True
+        self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
+        for exc, reason in [
+            (TimeoutError(), "timeout"),
+            (ValueError("authentication"), "authentication"),
+            (ValueError("private details"), "investigation"),
+            (json.JSONDecodeError("bad", "data", 0), "invalid_output"),
+        ]:
+            self.db.execute("delete from jobs")
+            with patch("mypeople.responder.investigate", side_effect=exc):
+                process(self.client, self.db, self.config)
+            self.client.call.assert_called_with(
+                "report", mid=3, state="failed", detail=reason
+            )
+
     def test_one_only(self):
         with patch(
             "mypeople.responder.investigate", return_value=Result("answer", "ok")
@@ -168,6 +197,42 @@ class TestReply(unittest.TestCase):
             "report", mid=3, state="failed", detail="investigation"
         )
         self.client.reply.assert_not_called()
+
+    def test_default_wait_reaches_thirty_minutes_without_resending(self):
+        from unittest.mock import MagicMock
+
+        ws = MagicMock()
+        self.client.socket.return_value = MagicMock()
+        self.client.socket.return_value.__enter__.return_value = ws
+        event = {"seq": 1, "state": "processing", "detail": "verify"}
+        clock = [0]
+
+        def receive(timeout):
+            if not clock[0]:
+                clock[0] = 1
+                return json.dumps({"events": [event], "message": None})
+            self.assertEqual(timeout, 20)
+            if clock[0] < 1800:
+                clock[0] += timeout
+                raise TimeoutError
+            return json.dumps({"events": [event], "message": self.msg})
+
+        ws.recv.side_effect = receive
+        progress = []
+        with patch("mypeople.link.time.monotonic", side_effect=lambda: clock[0]):
+            result = Link.wait_reply(self.client, "thread", 3, progress=progress.append)
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(progress[-1]["elapsed"], 1801)
+        ws.send.assert_called_once()
+        self.client.send.assert_not_called()
+
+    def test_status_returns_phase(self):
+        self.client.call.return_value = {
+            "events": [{"state": "processing", "detail": "read"}],
+            "message": None,
+        }
+        result = Link.request_status(self.client, "thread", 3)
+        self.assertEqual(result["progress"], "正在查阅相关记录")
 
     def test_progress_monotonic_on_reconnect(self):
         from unittest.mock import MagicMock

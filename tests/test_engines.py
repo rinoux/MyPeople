@@ -8,7 +8,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mypeople.engines import orca_agents
-from mypeople.runtime import agy_output, command, execute, run, select_engine
+from mypeople.runtime import (
+    agy_output,
+    check_engine,
+    command,
+    execute,
+    run,
+    select_engine,
+)
 
 
 class EngineTest(unittest.TestCase):
@@ -16,6 +23,68 @@ class EngineTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+
+    def test_failed_check_stops_without_prompt_or_fallback(self):
+        for errors, reason in [
+            ([], "未找到"),
+            (["codex: rate_limit"], "限流"),
+            (["codex: authentication"], "登录"),
+            (["codex: TimeoutExpired"], "超时"),
+        ]:
+            with (
+                patch(
+                    "mypeople.runtime.select_engine", return_value=(None, errors)
+                ) as select,
+                patch("builtins.input", side_effect=AssertionError),
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                check_engine("codex", {})
+            select.assert_called_once_with("codex", {})
+
+    def test_noninteractive_failure_stops_before_registration_and_activation(self):
+        from io import StringIO
+
+        from mypeople.skill import main
+
+        profile = self.root / "profile.json"
+        profile.write_text(json.dumps({"handle": "alice", "token": "test"}))
+        profile.chmod(0o600)
+        from mypeople.link import Link
+
+        engine = Link("https://example.org", profile).inbox_path.with_suffix(
+            ".engine.json"
+        )
+        engine.write_text("existing")
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "setup",
+                    "install",
+                    "--host",
+                    "codex",
+                    "--profile",
+                    str(profile),
+                    "--url",
+                    "https://example.org",
+                ],
+            ),
+            patch("sys.stdin", StringIO("a\n")) as stdin,
+            patch("sys.stderr", new_callable=StringIO) as stderr,
+            patch("mypeople.runtime.select_engine", return_value=(None, [])),
+            patch("mypeople.skill.Link.call") as register,
+            patch("mypeople.skill.autostart") as start,
+            self.assertRaises(SystemExit) as error,
+        ):
+            main()
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("MYPEOPLE_ENGINE_FAILED", stderr.getvalue())
+        self.assertEqual(stdin.tell(), 0)
+        self.assertEqual(engine.read_text(), "existing")
+        register.assert_not_called()
+        start.assert_not_called()
 
     def test_orca_uses_local_installed_providers_only(self):
         agents = [

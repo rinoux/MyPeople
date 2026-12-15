@@ -225,7 +225,7 @@ const deadline =
 const watchdog = setInterval(() => {
   if (process.ppid !== parent || parent === 1 || Date.now() >= deadline) {
     worker?.kill("SIGKILL");
-    process.exit(1);
+    process.exit(Date.now() >= deadline ? 124 : 1);
   }
 }, 500);
 try {

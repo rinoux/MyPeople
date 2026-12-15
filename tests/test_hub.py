@@ -42,6 +42,25 @@ class HubTest(unittest.TestCase):
             "/v1", json=data, headers={"Authorization": "Bearer " + self.tokens[user]}
         )
 
+    def test_failure_codes_over_websocket(self):
+        from mypeople.dialogue import FAILURES
+
+        for i, reason in enumerate(FAILURES):
+            receipt = self.post(
+                "alice", **(self.msg | {"request_id": f"err-test-{i}"})
+            ).json()
+            with self.socket("bob") as ws:
+                report = {"action": "report", "state": "failed", "mid": receipt["id"]}
+                ws.send_json(report | {"detail": "raw private text"})
+                self.assertEqual(ws.receive_json()["status"], 400)
+            with self.socket("bob") as ws:
+                ws.send_json(report | {"detail": reason})
+                self.assertEqual(ws.receive_json()["status"], 200)
+            status = self.post(
+                "alice", action="status", thread=receipt["thread"], after=receipt["id"]
+            ).json()
+            self.assertEqual(status["events"][-1]["detail"], reason)
+
     def test_restart_and_reply(self):
         thread = self.post("alice", **self.msg).json()["thread"]
         self.client = TestClient(app(self.db))
@@ -211,6 +230,34 @@ class HubTest(unittest.TestCase):
         self.assertEqual(
             self.post("bob", action="contacts").json()["channels"], ["工作"]
         )
+
+    def test_phase_for_old_and_new_watchers(self):
+        receipt = self.post("alice", **self.msg).json()
+        for phase in ("search", "review", "verify", "review", "read", "verify"):
+            with self.socket("bob") as ws:
+                ws.send_json(
+                    {
+                        "action": "report",
+                        "mid": receipt["id"],
+                        "state": "processing",
+                        "detail": phase,
+                    }
+                )
+                self.assertEqual(ws.receive_json()["status"], 200)
+        for enabled in (False, True):
+            with self.socket("alice") as watch:
+                watch.send_json(
+                    {
+                        "action": "watch",
+                        "thread": receipt["thread"],
+                        "after": receipt["id"],
+                        "phases": enabled,
+                    }
+                )
+                self.assertEqual(
+                    watch.receive_json()["events"][-1]["detail"],
+                    "verify" if enabled else "search",
+                )
 
     def test_persistent_progress(self):
         receipt = self.post("alice", **self.msg).json()

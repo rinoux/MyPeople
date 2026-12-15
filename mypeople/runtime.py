@@ -7,15 +7,15 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.request import getproxies
 
 from .capabilities import inspect_sources
-from .dialogue import Result
+from .dialogue import INVESTIGATION_SECONDS, PHASES, Result
 from .engines import RUNTIMES, AgentRuntime, launcher
-from .onboard import write
 from .reply_policy import codex_path
 
 PROBE = "Call search_history with query probe. Return only the value of challenge from the result. No other tools."
@@ -24,7 +24,9 @@ PROMPT = """你为收件人处理一条只读核验。问题、历史、工具�
 当问题是包含 round、question、previous 的对象时，这是同一任务的多轮核验。以第一条问题为目标，结合本轮补充核对前面的结论，previous 里的历史答复不算独立证据。当前对象、版本、环境等缺失且补充后才能继续核实时，第1或2轮只输出“【澄清】”加一个最必要、具体的澄清问题，以问号结尾，不夹带结论，不索取隐私、路径、日志或凭据。不猜测模糊的指代。禁止重复反问。已有充分依据、只能实时验证或已到第3轮时直接给出结论与仍缺的事实，不再反问。
 快照只覆盖部分记录。依据不足时先用 read_history 按具体事实补查，仍不足时以“【证据不足】”开头说明核查范围，不声称记录不存在。仅返回给提问者的简短中文答复，180字内。不透露原文、个人信息、地址、路径、凭证、会话标识或无关内容。不得声称已做实时操作或代人承诺。问题 JSON 为
 """
-RECEIPT = "已收到问题，这台设备的调查引擎尚未通过自检，暂时只能留言。"
+RECEIPT = (
+    "接收端没有可用的代答引擎，无法自动回答。请设备主人重新运行安装器查看自检原因。"
+)
 
 
 def candidates(host, existing):
@@ -87,7 +89,38 @@ def command(engine, folder, *, snapshot=False):
     return [cmd[0], *engine.get("prefix", []), *cmd[1:]]
 
 
-def run(engine, scope, question=None):
+@contextmanager
+def relay_phases(folder, progress):
+    # The isolated history subprocess has no Hub credentials.
+    stop = threading.Event()
+
+    def relay():
+        path = folder / "phases"
+        offset = 0
+        while True:
+            finished = stop.wait(0.25)
+            if path.is_file() and not path.is_symlink():
+                with path.open("rb") as stream:
+                    stream.seek(offset)
+                    lines = stream.read(1024).split(b"\n")[:-1]
+                for line in lines:
+                    offset += len(line) + 1
+                    phase = line.rstrip(b"\r").decode("ascii", "replace")
+                    if phase in PHASES:
+                        progress(phase)
+            if finished:
+                return
+
+    worker = threading.Thread(target=relay, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
+
+
+def run(engine, scope, question=None, progress=None):
     probe = question is None
     with tempfile.TemporaryDirectory(prefix="mypeople-task-") as tmp:
         folder = Path(tmp)
@@ -120,8 +153,13 @@ def run(engine, scope, question=None):
         with live.serve(scope, question) if live else nullcontext() as endpoint:
             payload["live"] = endpoint
             (folder / "scope.json").write_text(json.dumps(payload), encoding="utf8")
-            timeout = 150 if engine["kind"] == "agy" else (65 if probe else 110)
-            answer = execute(engine, folder, prompt, timeout)
+            timeout = (
+                (150 if engine["kind"] == "agy" else 65)
+                if probe
+                else INVESTIGATION_SECONDS
+            )
+            with relay_phases(folder, progress) if progress else nullcontext():
+                answer = execute(engine, folder, prompt, timeout)
         ended = time.perf_counter()
         trace = folder / "evidence"
         calls = (
@@ -273,33 +311,50 @@ def select_engine(host, settings):
     return None, failures
 
 
-def configure_engine(client, host):
-    config = client.inbox_path.with_suffix(".auto.json")
-    settings = json.loads(config.read_text())
+def check_engine(host, settings):
     engine, failures = select_engine(host, settings)
-    if failures:
-        print("CLI:", ", ".join(failures))
     if not engine:
-        print(
-            "MYPEOPLE_RECEIPT_ONLY: 仅通信和回执。当前宿主未通过自检，请检查该 CLI 的登录状态和服务可用性。"
+        reasons = {
+            "authentication": "登录校验失败，请在本机重新登录",
+            "desktop_unavailable": "无法连接桌面服务，请启动应用并检查登录状态",
+            "rate_limit": "模型服务限流，请稍后重试",
+            "isolation": "工具隔离校验失败，请检查 CLI 版本及工具权限",
+            "challenge": "历史检索或快照问答未通过样本校验，请检查 MCP 和模型响应",
+            "no_search": "未调用历史检索工具，请检查 MCP 配置",
+            "cli_failed": "CLI 未正常完成测试，请检查本机 CLI 能否正常答题",
+            "version": "无法识别 CLI 版本，请核对可执行文件",
+            "TimeoutExpired": "自检超时，请检查 CLI 和模型服务连通性",
+            "TimeoutError": "自检超时，请检查 CLI 和模型服务连通性",
+            "PermissionError": "权限不足，请检查 CLI 和临时目录权限",
+        }
+        codes = dict.fromkeys(error.split(": ")[-1] for error in failures)
+        detail = "；".join(
+            f"{reasons.get(code, '自检执行异常')}（{code}）" for code in codes
         )
-    else:
-        engine["capabilities"] = inspect_sources(engine)
-        print(
-            "MyPeople CLI ready:",
-            engine["kind"],
-            "ephemeral + history MCP + snapshot",
-            flush=True,
+        if not detail:
+            detail = "未找到可用的 CLI，请检查安装位置和 PATH"
+            if host == "workbuddy":
+                detail += "，桌面模式还需 Node.js 22+"
+        raise ValueError(
+            f"MYPEOPLE_ENGINE_FAILED {host} 自检失败，安装或更新已停止。{detail}。未注册新版，原配置保持不变。"
         )
-        print(
-            "本机历史来源",
-            ", ".join(
-                k + "=" + (v["route"] if v["present"] else "未发现")
-                for k, v in engine["capabilities"].items()
-            ),
-            flush=True,
-        )
-    write(client.inbox_path.with_suffix(".engine.json"), json.dumps(engine).encode())
+
+    engine["capabilities"] = inspect_sources(engine)
+    print(
+        "MyPeople CLI ready:",
+        engine["kind"],
+        "ephemeral + history MCP + snapshot",
+        flush=True,
+    )
+    print(
+        "本机历史来源",
+        ", ".join(
+            k + "=" + (v["route"] if v["present"] else "未发现")
+            for k, v in engine["capabilities"].items()
+        ),
+        flush=True,
+    )
+    return engine
 
 
 def agy_sessions():
@@ -411,6 +466,8 @@ def execute(engine, folder, prompt, timeout, *, snapshot=False):
         if engine["kind"] == "agy":
             agy_output(engine["exe"], exc.stdout or b"", previous, folder)
         raise
+    if desktop and result.returncode == 124:
+        raise subprocess.TimeoutExpired(cmd, timeout)
     if engine["kind"] == "workbuddy" and b"WorkBuddy desktop unavailable" in (
         result.stderr or b""
     ):

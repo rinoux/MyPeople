@@ -13,8 +13,8 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from .link import Link
-from .onboard import HOSTS, autostart, configure, previous_connection
+from .link import SKILL_VERSION, Link
+from .onboard import HOSTS, autostart, configure, previous_connection, write
 from .reply_policy import initialize_defaults, validate_roots
 
 SOURCE = Path(__file__).resolve().parents[1] / ".agents/skills/mypeople"
@@ -91,11 +91,6 @@ def install(args):
             )
     if not all((SOURCE / f).is_file() for f in FILES):
         raise ValueError("Run from a MyPeople checkout after uv sync --frozen")
-    device = home / "device-id"
-    if not device.exists():
-        with device.open("x") as f:
-            f.write(uuid4().hex)
-    device_id = device.read_text().strip()
     invite = private_json(args.invite) if args.invite else None
     if not profile.exists() and not invite and (host or getattr(args, "code", False)):
         if sys.stdin.isatty():
@@ -121,6 +116,21 @@ def install(args):
             invite = {"handle": account, "invite": code.upper(), "name": name}
         else:
             raise ValueError("请输入有效的 MyPeople 邀请码")
+    client = Link(args.url, profile, ca=ca) if profile.exists() else None
+    engine = None
+    if host:
+        from .runtime import check_engine
+
+        config = client.inbox_path.with_suffix(".auto.json") if client else None
+        if roots and config and config.exists():
+            raise ValueError("已有回复设置，请在本机对话中给指定频道追加项目。")
+        settings = json.loads(config.read_text()) if config and config.exists() else {}
+        engine = check_engine(host, settings)
+    device = home / "device-id"
+    if not device.exists():
+        with device.open("x") as f:
+            f.write(uuid4().hex)
+    device_id = device.read_text().strip()
     pending = profile.with_name(
         profile.name
         + ("." + invite["handle"] if invite and not args.invite else "")
@@ -142,9 +152,8 @@ def install(args):
     handle = private_json(credentials)["handle"]
     if invite and handle != invite["handle"]:
         raise ValueError("Invitation and profile do not match")
-    client = Link(args.url, credentials, ca=ca)
-    if roots and client.inbox_path.with_suffix(".auto.json").exists():
-        raise ValueError("已有回复设置，请在本机对话中给指定频道追加项目。")
+    if client is None:
+        client = Link(args.url, credentials, ca=ca)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".mypeople-") as work:
         staged = Path(work) / "new"
@@ -158,54 +167,61 @@ def install(args):
             "handle": handle,
             "device_id": device_id,
             "skill_revision": revision.hexdigest(),
+            "skill_version": SKILL_VERSION,
         }
         extra = (
             {"invite": invite["invite"]} if invite and credentials == pending else {}
         )
         if extra and "name" in invite:
             extra["name"] = invite["name"]
-        ack = client.call("register", **registration, **extra)
-        if ack != registration:
-            raise ValueError("Hub did not confirm this device and revision")
+
+        def register():
+            ack = client.call("register", **registration, **extra)
+            if ack != registration:
+                raise ValueError("Hub did not confirm this device and revision")
+
         if credentials == pending:
+            register()
             os.link(pending, profile)
             pending.unlink()
+        else:
+            account = client.contacts()
+            if account["me"] != handle or "skill_versions" not in account:
+                raise ValueError("请核对账号并先更新 MyPeople Hub，再更新 Skill。")
         if host:
             initialize_defaults(client, roots)
-        if target.exists() and all(
+        unchanged = target.exists() and all(
             (target / f).is_file()
             and (target / f).read_bytes() == (staged / f).read_bytes()
             for f in files
-        ):
-            return finish(host, params if host else [], client, handle, "unchanged")
-        previous = target.parent / (".mypeople-backup-" + uuid4().hex)
-        if target.exists():
-            target.rename(previous)
-        try:
-            staged.rename(target)
-        except OSError:
+        )
+        if not unchanged:
+            previous = target.parent / (".mypeople-backup-" + uuid4().hex)
+            if target.exists():
+                target.rename(previous)
+            try:
+                staged.rename(target)
+            except OSError:
+                if previous.exists():
+                    previous.rename(target)
+                raise
             if previous.exists():
-                previous.rename(target)
-            raise
-        if previous.exists():
-            shutil.rmtree(previous)
-        return finish(host, params if host else [], client, handle, args.action)
+                shutil.rmtree(previous)
+        if host:
+            finish(host, params, client, handle, engine)
+        if credentials != pending:
+            register()
+        return handle, "unchanged" if unchanged else args.action
 
 
-def finish(host, params, client, handle, status):
-    if host:
-        if client.contacts()["me"] != handle:
-            raise ValueError("Unexpected account")
-        with client.socket() as ws:
-            ws.send(json.dumps({"action": "probe"}))
-            if json.loads(ws.recv(timeout=10)) != {"type": "ready", "me": handle}:
-                raise ValueError("Subscription failed")
-        from .runtime import configure_engine
-
-        configure_engine(client, host)
-        configure(host, params)
-        autostart(params)
-    return handle, status
+def finish(host, params, client, handle, engine):
+    with client.socket() as ws:
+        ws.send(json.dumps({"action": "probe"}))
+        if json.loads(ws.recv(timeout=10)) != {"type": "ready", "me": handle}:
+            raise ValueError("Subscription failed")
+    write(client.inbox_path.with_suffix(".engine.json"), json.dumps(engine).encode())
+    configure(host, params)
+    autostart(params)
 
 
 def main():
@@ -246,7 +262,7 @@ def main():
         handle, status = install(args)
     except (ValueError, OSError, KeyError) as exc:
         parser.exit(1, f"MyPeople setup failed: {exc}\n")
-    print(f"MyPeople {status}. Hub registered: {handle}")
+    print(f"MyPeople {SKILL_VERSION} {status}. Hub registered: {handle}")
 
 
 if __name__ == "__main__":

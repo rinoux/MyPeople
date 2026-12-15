@@ -49,11 +49,22 @@ def snippet(row, term=""):
 def measured(method):
     @wraps(method)
     def call(self, *args, **kwargs):
+        phase = {
+            "search_history": "search",
+            "fork_history": "verify",
+            "read_history": "read",
+        }.get(method.__name__)
+        if phase and self.lib is not None:
+            with (self.folder / "phases").open("a") as stream:
+                print(phase, file=stream)
         start = time.perf_counter()
         try:
             return method(self, *args, **kwargs)
         finally:
             end = time.perf_counter()
+            if phase and self.lib is not None:
+                with (self.folder / "phases").open("a") as stream:
+                    print("review", file=stream)
             with (self.folder / "timings").open("a", encoding="utf8") as f:
                 print(json.dumps([method.__name__, start, end]), file=f)
 

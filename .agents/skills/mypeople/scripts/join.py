@@ -76,7 +76,7 @@ def main():
             command.extend([flag, str(path.resolve(strict=True))])
     for project in args.project:
         command.extend(["--project", project])
-    subprocess.run(command, cwd=release, check=True)
+    raise SystemExit(subprocess.run(command, cwd=release, check=False).returncode)
 
 
 if __name__ == "__main__":

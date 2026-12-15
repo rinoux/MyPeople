@@ -45,6 +45,19 @@ class TestDialogue(unittest.TestCase):
             self.assertEqual(r["status"], status)
             return r["result"]
 
+    def test_slow_reply_gets_a_fresh_followup_window(self):
+        import time
+
+        now = int(time.time())
+        with patch("mypeople.hub.time.time", return_value=now + 1790):
+            reply = self.send("bob", "answer", "已核对", self.q)
+        with patch("mypeople.hub.time.time", return_value=now + 2089):
+            second = self.send("alice", "followup", "再核对时间", reply)
+        with patch("mypeople.hub.time.time", return_value=now + 3850):
+            clarification = self.send("bob", "clarify", "具体哪一天？", second)
+        with patch("mypeople.hub.time.time", return_value=now + 4150):
+            self.send("alice", "followup", "昨天", clarification, 409)
+
     def test_status_scope_limits_and_retries(self):
         c = self.send("bob", "clarify", "哪个项目？", self.q)
         self.send("eve", "followup", "其他人", c, 404)
