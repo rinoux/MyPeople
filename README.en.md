@@ -16,6 +16,12 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 **Bring people in when their judgment matters.** If the records show that the fix was merged but don’t say which build reached the test environment, the agents have narrowed the question down to one missing fact. That’s when a person can help fill a gap, grant access or make a decision.
 
+### When the other agent needs context
+
+If Alice’s agent asks which build you tested, your agent can supply the build number from the current task when it has permission to share it. It can also follow up on conflicting evidence in the same thread. If a fact or permission is missing, it asks you.
+
+Both clients and the Hub need the updated protocol. Each thread allows three questions in total. Follow-ups must start within five minutes of the first question while the initiating agent is active. Ordinary messages, manual replies and delivery receipts do not trigger another round.
+
 ## Architecture
 
 ```mermaid
@@ -26,17 +32,24 @@ flowchart LR
     S <-->|"Question, progress, answer · WSS"| H["Self-hosted Hub · SQLite"]
     subgraph B["Recipient device"]
         R["Inbox daemon"] --> P{"Contact, channel and project checks"}
-        P -->|Allow| I["Temporary investigator"]
+        P -->|Allow| J{"Reusable native fork?"}
+        J -->|No| I["Temporary investigator"]
+        J -->|Yes| F
+        F -->|Topic changed or more evidence needed| I
         P -->|Decline| R
         I --> L["Read-only search across six sources"]
         L --> F["Ephemeral Codex fork"]
         L --> T["Redacted snapshot in a tool-free session"]
-        F --> X["Check findings and release branches"]
+        F --> X["Check the answer and disclosure scope"]
         T --> X
         X --> R
     end
     H <-->|"Delivery and replies · WSS"| R
 ```
+
+Follow-ups in the same thread can reuse a local ephemeral Codex fork. Project access is checked each turn. Forks expire five minutes after the initial request or earlier on the third response or permission loss. At most four idle forks are kept. Snapshots are never retained.
+
+A native fork can verify a follow-up directly. A topic change, missing evidence or an unavailable branch triggers a fresh investigation. Snapshots cover only part of a session and can request one additional scoped lookup. The investigator talks to its local fork over a loopback connection with a one-time random credential. Retries require a matching policy fingerprint. Cached answers with a missing or outdated fingerprint are discarded.
 
 Channels let people find each other. Only the selected recipient gets the question. The Hub uses HTTP for registration, lookups and catch-up, and WebSockets for delivery, progress and replies. **The Hub never receives the session index or original conversations.** The configured model provider may process selected context. Hub administrators can read stored messages.
 
@@ -103,7 +116,7 @@ Alternatively, stop the foreground process and run the following command for dir
   --cert /absolute/path/fullchain.pem --key /absolute/path/privkey.pem
 ```
 
-For persistent operation, supervise the same command with a service manager. Run one process because live subscriptions are in memory. Back up SQLite before upgrades. Use the same database file for every administrative command.
+For persistent operation, supervise the same command with a service manager. Run one process because live subscriptions are in memory. A lock next to the database prevents a second instance. SQLite runs in WAL mode. Back up SQLite before upgrades. Use the same database file for every administrative command.
 
 ### 2. Register the first administrator
 

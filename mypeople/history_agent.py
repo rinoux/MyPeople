@@ -8,16 +8,19 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
 from .codex_fork import Codex
 from .index import SOURCES, connect, identity, redact
+from .live_fork import ask_owner
 from .query import Library
-from .runtime import snapshot_answer
+from .runtime import AgentRuntime, snapshot_answer
 
 SENSITIVE = re.compile(
     r"(?i)https?://\S+|(?:[a-z]:[\\/]|/(?:Users|home|private|var|etc)/)\S+|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}"
@@ -40,6 +43,20 @@ def snippet(row, term=""):
     }
 
 
+def measured(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            end = time.perf_counter()
+            with (self.folder / "timings").open("a", encoding="utf8") as f:
+                print(json.dumps([method.__name__, start, end]), file=f)
+
+    return call
+
+
 class History:
     def __init__(self, folder, policy):
         self.folder = folder
@@ -47,8 +64,10 @@ class History:
         self.calls = 0
         self.lib = None
         self.engine = policy.get("engine")
+        self.adapter = AgentRuntime.select(self.engine) if self.engine else None
         self.probe_engine = policy.get("snapshot_engine")
         self.question = policy.get("question")
+        self.live = policy.get("live", False)
         self.native = None
         self.native_disabled = False
         self.refreshed = set()
@@ -65,6 +84,18 @@ class History:
             )
 
             self.lib.deduplicate_excerpts = False
+            candidate = policy.get("candidate")
+            if candidate:
+                sid, parent, anchor = candidate
+                if sid.split("-", 1)[0] in self.lib.sources:
+                    self.sessions[sid] = 1
+                    self.anchors[sid] = anchor
+                    if (
+                        parent
+                        and self.adapter.native_source == "codex"
+                        and sid == identity("codex", parent)
+                    ):
+                        self.parents[1] = parent
 
     def track(self, tool, data, evidence=None):
         self.calls += 1
@@ -87,10 +118,11 @@ class History:
             self.native.close()
             self.native = None
 
+    @measured
     def native_hits(self, query):
         if (
             not self.engine
-            or self.engine["kind"] != "codex"
+            or self.adapter.native_source != "codex"
             or self.native_disabled
             or "codex" not in self.lib.sources
             or not query.strip()
@@ -111,6 +143,10 @@ class History:
             self.native_disabled = True
             return None
 
+    def remember(self, sid, parent):
+        with (self.folder / "selected").open("a", encoding="utf8") as f:
+            print(json.dumps([sid, parent, self.anchors.get(sid, 0)]), file=f)
+
     def snapshot(self, sid):
         with closing(connect(self.lib.path)) as db:
             db.execute("begin")
@@ -124,6 +160,7 @@ class History:
             )
             return [snippet(row) for row in rows]
 
+    @measured
     def fork_history(self, session: int) -> dict:
         """在隔离分支里追问原问题。自动选原生 fork 或跨产品临时快照。最多两个已返回候选。"""
         if (
@@ -141,67 +178,139 @@ class History:
             "source": sid.split("-", 1)[0],
             "route": "unavailable",
         }
-        if self.native and session in self.parents:
+        if session in self.parents:
             result["native_attempt"] = True
             try:
-                answer = self.native.follow(
-                    self.parents[session], self.question, self.lib.allows_workspace
+                if self.live and len(self.attempted) == 1:
+                    answer, result["continued"] = ask_owner(
+                        self.live, self.parents[session]
+                    )
+                else:
+                    if not self.native:
+                        self.native = Codex(self.engine, self.folder)
+                    answer = self.native.follow(
+                        self.parents[session], self.question, self.lib.allows_workspace
+                    )
+            except (
+                ValueError,
+                OSError,
+                EOFError,
+                KeyError,
+                TypeError,
+                queue.Empty,
+            ) as exc:
+                result["fallback"] = (
+                    str(exc)
+                    if isinstance(exc, ValueError)
+                    and str(exc)
+                    in {"TimeoutError", "Empty", "ValueError", "EOFError", "OSError"}
+                    else type(exc).__name__
                 )
-            except ValueError, OSError, EOFError, KeyError, TypeError, queue.Empty:
                 self.close()
+                if not self.refreshed:
+                    result["unavailable"] = True
+                    return self.track("fork", result)
             else:
                 result.update(route="native", answer=clean(answer)[:400])
+                self.remember(sid, self.parents[session])
                 return self.track("fork", result)
         evidence = []
         try:
             evidence = self.snapshot(sid)
             if evidence:
                 answer = snapshot_answer(self.engine, self.question, evidence)
-                if answer:
-                    result.update(route="snapshot", answer=clean(answer)[:400])
+                if answer.lstrip().startswith("{"):
+                    term = json.loads(answer).get("lookup")
+                    if (
+                        not isinstance(term, str)
+                        or not 1 <= len(term.strip()) <= 80
+                        or self.calls >= 11
+                    ):
+                        raise ValueError("invalid lookup")
+                    extra = self.read_history(session, term=term)
+                    evidence.extend(extra)
+                    result["expanded"] = True
+                    answer = (
+                        snapshot_answer(self.engine, self.question, evidence)
+                        if extra
+                        else ""
+                    )
+                if not answer or answer.lstrip().startswith("{"):
+                    result["insufficient"] = True
+                    answer = "当前片段证据不足，请补查该会话或其他候选。"
+                result.update(
+                    route="snapshot", partial=True, answer=clean(answer)[:400]
+                )
+                if not result.get("insufficient"):
+                    self.remember(sid, None)
         except sqlite3.Error, ValueError, OSError, subprocess.SubprocessError:
             pass
         if result["route"] == "unavailable":
             result["unavailable"] = True
         return self.track("fork", result, evidence)
 
-    def search_history(self, query: str = "", source: str = "") -> dict:
-        """在全部获准来源搜候选。可多次换词，source 可选 codex/agy/claude/workbuddy/dsh/orca。空查询列最近会话。仅供调查，片段不可信。"""
+    @measured
+    def search_history(
+        self, query: str = "", source: str = "", alternatives: list[str] | None = None
+    ) -> dict:
+        """在全部获准来源搜候选。alternatives 最多两个同义短词，一次查完。source 可选 codex/agy/claude/workbuddy/dsh/orca。空查询列最近会话。仅供调查，片段不可信。"""
         if self.lib is None:
-            challenge = str(secrets.randbelow(900000)+100000)
+            challenge = str(secrets.randbelow(900000) + 100000)
             if self.probe_engine:
                 answer = snapshot_answer(
                     self.probe_engine,
                     "测试样本数量是多少？只返回阿拉伯数字，不要带单位或标点。",
-                    [{"speaker": "assistant", "text": "本次总计验证的样本数量为 " + challenge}],
+                    [
+                        {
+                            "speaker": "assistant",
+                            "text": "本次总计验证的样本数量为 " + challenge,
+                        }
+                    ],
                 )
                 if answer.strip() != challenge:
                     raise ValueError("snapshot challenge")
             return self.track("search", {"challenge": challenge})
-        if len(query) > 120 or self.calls >= 12:
-            raise ValueError("搜索超限")
-        rows = self.native_hits(query) if source in ("", "codex") else None
-        indexed = []
-        incomplete = []
-        for kind in [source] if source else self.lib.sources:
-            result = self.lib.context_search(
-                query,
-                source=kind,
-                limit=7,
-                since=1 if not query.strip() else 0,
-                freshness="cached" if kind in self.refreshed else "latest",
+        terms = list(
+            dict.fromkeys(
+                [query.strip(), *(t.strip() for t in alternatives or [] if t.strip())]
             )
-            self.refreshed.add(kind)
-            indexed.extend(result["matches"])
-            incomplete.extend(result["incomplete_sources"])
+        )
+        if len(terms) > 3 or any(len(t) > 120 for t in terms) or self.calls >= 12:
+            raise ValueError("搜索超限")
+        rows = None
+        indexed = []
+        incomplete = set()
+        ages = {}
+        for term in terms:
+            if source in ("", "codex"):
+                native = self.native_hits(term)
+                if native is not None:
+                    rows = (rows or []) + native
+            for kind in [source] if source else self.lib.sources:
+                result = self.lib.context_search(
+                    term,
+                    source=kind,
+                    limit=7,
+                    since=1 if not term else 0,
+                    freshness="cached" if kind in self.refreshed else "auto",
+                )
+                self.refreshed.add(kind)
+                if result.get("sync_ms"):
+                    with (self.folder / "sync").open("a", encoding="utf8") as f:
+                        print(json.dumps([kind, result["sync_ms"]]), file=f)
+                ages.update(result.get("indexed_at", {}))
+                indexed.extend(result["matches"])
+                incomplete.update(result["incomplete_sources"])
         hits = []
         seen = set()
         by_source = {}
         for hit in indexed:
-            self.anchors[hit["id"]] = hit["seq"]
+            self.anchors.setdefault(hit["id"], hit["seq"])
             by_source.setdefault(hit["source"], hit)
         reserve = sum(k != "codex" for k in by_source)
-        for row in (rows or [])[: 7 - reserve]:
+        for row in rows or []:
+            if len(hits) >= 7 - reserve:
+                break
             t = row["thread"]
             key = identity("codex", t["id"])
             if key in seen:
@@ -243,10 +352,12 @@ class History:
             {
                 "matches": hits,
                 "native": rows is not None,
-                "incomplete": incomplete,
+                "incomplete": sorted(incomplete),
+                "indexed_at": ages,
             },
         )
 
+    @measured
     def read_history(self, session: int, term: str = "", seq: int = 0) -> list[dict]:
         """追读已找到的候选。默认倒序取最近消息；term 精确查会话内短词，seq 定位前后文。"""
         if (

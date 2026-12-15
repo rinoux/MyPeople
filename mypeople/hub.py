@@ -9,7 +9,7 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,8 +19,34 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
+# The Hub is also deployed as one standalone Python file.
+MAX_ROUNDS = 3
+WINDOW = 300
+MAX_QUESTION = 300
+
+
+def advance(last, prior, recipient, kind, age):
+    if last["id"] != prior or last["recipient"] != recipient:
+        return None
+    turn = last["round_no"]
+    if kind == "followup":
+        if (
+            last["kind"] not in ("clarify", "answer")
+            or turn >= MAX_ROUNDS
+            or age >= WINDOW
+        ):
+            return None
+        return turn + 1
+    if last["kind"] not in ("ask", "followup") or (
+        kind == "clarify" and turn >= MAX_ROUNDS
+    ):
+        return None
+    return turn
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(handle TEXT PRIMARY KEY,name TEXT NOT NULL,digest TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS revoked(digest TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS invitations(
  handle TEXT PRIMARY KEY,name TEXT NOT NULL,digest TEXT UNIQUE NOT NULL,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS invitation_owners(
@@ -48,6 +74,9 @@ CREATE TABLE IF NOT EXISTS messages(
  sender TEXT NOT NULL REFERENCES users(handle),recipient TEXT NOT NULL REFERENCES users(handle),
  body TEXT NOT NULL,created INTEGER NOT NULL, request_id TEXT NOT NULL, parent TEXT,
  UNIQUE(sender,request_id));
+CREATE TABLE IF NOT EXISTS dialogue(
+ mid INTEGER PRIMARY KEY REFERENCES messages(id),
+ kind TEXT NOT NULL,round_no INTEGER NOT NULL,prior INTEGER UNIQUE REFERENCES messages(id));
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY,mid INTEGER NOT NULL REFERENCES messages(id),
  state TEXT NOT NULL,detail TEXT NOT NULL,created INTEGER NOT NULL, UNIQUE(mid,state,detail));
@@ -57,7 +86,7 @@ CREATE INDEX IF NOT EXISTS conversation ON messages(thread,id);
 
 
 def connect(path):
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute("pragma foreign_keys=on")
     return db
@@ -66,6 +95,7 @@ def connect(path):
 def initialize(path):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with closing(connect(path)) as db:
+        db.execute("pragma journal_mode=WAL")
         db.executescript(SCHEMA)
         if "channel" not in {r[1] for r in db.execute("pragma table_info(messages)")}:
             db.execute(
@@ -100,6 +130,29 @@ def issue(path, handle, name, *, invite=False):
             )
             db.execute("delete from invitations where handle=?", (handle,))
     return token
+
+
+def change_token(path, handle, profile=None):
+    with closing(connect(path)) as db, db:
+        db.execute("begin immediate")
+        account = db.execute(
+            "select digest from users where handle=?", (handle,)
+        ).fetchone()
+        if not account:
+            raise ValueError("Unknown account")
+        db.execute("insert or ignore into revoked values(?)", account)
+        replacement = "disabled-" + uuid4().hex
+        if profile is not None:
+            token = secrets.token_urlsafe(32)
+            with os.fdopen(
+                os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+            ) as f:
+                json.dump({"handle": handle, "token": token}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            replacement = digest(token)
+        db.execute("update users set digest=? where handle=?", (replacement, handle))
+        db.execute("delete from devices where handle=?", (handle,))
 
 
 def pair(path, left, right):
@@ -310,6 +363,8 @@ def register(db, token, data):
         return error(400)
     now = int(time.time())
     db.execute("begin immediate")
+    if db.execute("select 1 from revoked where digest=?", (digest(token),)).fetchone():
+        return error(401)
     account = db.execute(
         "select handle from users where digest=?", (digest(token),)
     ).fetchone()
@@ -337,6 +392,7 @@ STAGES = {
     "processing": ("search", "generate"),
     "declined": ("disabled", "not_allowed", "scope", "policy_changed"),
     "failed": ("timeout", "investigation", "configuration"),
+    "clarified": ("",),
     "answered": ("",),
 }
 
@@ -346,7 +402,10 @@ def record(db, mid, state, detail=""):
         "select state,detail from events where mid=? order by seq desc limit 1", (mid,)
     ).fetchone()
     if last:
-        if last[0] in ("declined", "failed", "answered") and state != "answered":
+        if (
+            last[0] in ("declined", "failed", "clarified", "answered")
+            and state != "answered"
+        ):
             return
         if list(STAGES).index(state) < list(STAGES).index(last[0]):
             return
@@ -358,7 +417,7 @@ def record(db, mid, state, detail=""):
     )
 
 
-def report(path, me, mid, state, detail):
+def report(path, me, mid, state, detail, token):
     if (
         type(mid) is not int
         or not 0 < mid < 2**63
@@ -368,8 +427,12 @@ def report(path, me, mid, state, detail):
         return error(400)
     with closing(connect(path)) as db, db:
         db.execute("begin immediate")
+        if not db.execute(
+            "select 1 from users where handle=? and digest=?", (me, digest(token))
+        ).fetchone():
+            return error(401)
         row = db.execute(
-            "select thread from messages where id=? and recipient=? and parent=''",
+            "select thread from messages where id=? and recipient=? and exists(select 1 from events where mid=messages.id and state='sent')",
             (mid, me),
         ).fetchone()
         if not row:
@@ -383,7 +446,7 @@ def snapshot(path, me, thread, mid):
     with closing(connect(path)) as db, db:
         db.execute("begin")
         if not db.execute(
-            "select 1 from messages where id=? and thread=? and sender=? and parent=''",
+            "select 1 from messages where id=? and thread=? and sender=? and exists(select 1 from events where mid=messages.id and state='sent')",
             (mid, thread, me),
         ).fetchone():
             return error(404)
@@ -395,7 +458,7 @@ def snapshot(path, me, thread, mid):
             )
         ]
         message = db.execute(
-            "select id,thread,sender,recipient,body,created,channel from messages where thread=? and recipient=? and id>? order by id limit 1",
+            "select id,thread,sender,recipient,body,created,channel,kind,round_no from messages left join dialogue on mid=id where thread=? and recipient=? and id>? order by id limit 1",
             (thread, me, mid),
         ).fetchone()
         return JSONResponse(
@@ -452,7 +515,7 @@ def dispatch(path, token, data):
             if op == "inbox" and data.get("channels") is not True:
                 clause += " and channel is null"
             rows = db.execute(
-                "select id,thread,sender,recipient,body,created,channel,exists(select 1 from events where mid=messages.id and state='sent') as tracked from messages where "
+                "select id,thread,sender,recipient,body,created,channel,kind,round_no,exists(select 1 from events where mid=messages.id and state='sent') as tracked from messages left join dialogue on mid=id where "
                 + clause
                 + " and id>? order by id limit 51",
                 (*args, after),
@@ -465,80 +528,146 @@ def dispatch(path, token, data):
                     "after": items[min(49, len(items) - 1)]["id"] if items else after,
                 }
             )
-        if op != "send" or set(data) - {
-            "action",
-            "recipient",
-            "thread",
-            "body",
-            "request_id",
-            "channel",
-        }:
+        if op != "send":
             return error(400)
-        body, key, to = (
-            data.get("body"),
-            data.get("request_id"),
-            data.get("recipient", ""),
-        )
-        if (
-            not isinstance(body, str)
-            or not 1 <= len(body.strip()) <= 1500
-            or not isinstance(key, str)
-            or not re.fullmatch("[a-zA-Z0-9_-]{8,80}", key)
-            or not isinstance(to, str)
-            or bool(thread) == bool(to)
-        ):
+        return send_message(db, me, data, thread, scope)
+
+
+def send_message(db, me, data, thread, scope):
+    if set(data) - {
+        "action",
+        "recipient",
+        "thread",
+        "body",
+        "request_id",
+        "channel",
+        "kind",
+        "prior",
+    }:
+        return error(400)
+    kind = data.get("kind")
+    prior = data.get("prior")
+    if kind not in (None, "ask", "clarify", "answer", "followup"):
+        return error(400)
+    if kind in (None, "ask"):
+        if prior is not None or (kind == "ask" and thread):
             return error(400)
-        db.execute("begin immediate")
-        if thread:
-            row = db.execute(
-                "select sender,recipient,channel from messages where thread=? limit 1",
-                (thread,),
-            ).fetchone()
-            if not row or me not in tuple(row)[:2] or (scope and scope != row[2]):
-                return error(404)
-            to = row[1] if row[0] == me else row[0]
-            scope = row[2]
-        if to == me:
-            return error(404)
-        if scope:
-            if scope not in channels(db, me) or scope not in channels(db, to):
-                return error(404)
-        elif not db.execute(
-            "select 1 from contacts where a=? and b=?", sorted((me, to))
-        ).fetchone():
-            return error(404)
-        prev = db.execute(
-            "select * from messages where sender=? and request_id=?", (me, key)
+    elif not thread or type(prior) is not int or not 0 < prior < 2**63:
+        return error(400)
+    body, key, to = (
+        data.get("body"),
+        data.get("request_id"),
+        data.get("recipient", ""),
+    )
+    if (
+        not isinstance(body, str)
+        or not 1 <= len(body.strip()) <= 1500
+        or not isinstance(key, str)
+        or not re.fullmatch("[a-zA-Z0-9_-]{8,80}", key)
+        or not isinstance(to, str)
+        or bool(thread) == bool(to)
+    ):
+        return error(400)
+    db.execute("begin immediate")
+    if thread:
+        row = db.execute(
+            "select sender,recipient,channel from messages where thread=? limit 1",
+            (thread,),
         ).fetchone()
-        if prev:
-            if prev["channel"] != (scope or None) or (
-                prev["recipient"],
-                prev["body"],
-                prev["parent"],
-            ) != (to, body, thread):
-                return error(409)
-            return JSONResponse(
-                {"id": prev["id"], "thread": prev["thread"], "recipient": to}
-            )
-        target = thread or uuid4().hex
-        mid = db.execute(
-            "insert into messages(thread,sender,recipient,body,created,request_id,parent,channel) values(?,?,?,?,?,?,?,?)",
-            (target, me, to, body, int(time.time()), key, thread, scope or None),
-        ).lastrowid
-        if not thread:
-            record(db, mid, "sent")
-        else:
+        if not row or me not in tuple(row)[:2] or (scope and scope != row[2]):
+            return error(404)
+        to = row[1] if row[0] == me else row[0]
+        scope = row[2]
+    if to == me:
+        return error(404)
+    if scope:
+        if scope not in channels(db, me) or scope not in channels(db, to):
+            return error(404)
+    elif not db.execute(
+        "select 1 from contacts where a=? and b=?", sorted((me, to))
+    ).fetchone():
+        return error(404)
+    prev = db.execute(
+        "select * from messages where sender=? and request_id=?", (me, key)
+    ).fetchone()
+    if prev:
+        turn = db.execute(
+            "select kind,prior from dialogue where mid=?", (prev["id"],)
+        ).fetchone()
+        if (tuple(turn) if turn else (None, None)) != (kind, prior):
+            return error(409)
+        if prev["channel"] != (scope or None) or (
+            prev["recipient"],
+            prev["body"],
+            prev["parent"],
+        ) != (to, body, thread):
+            return error(409)
+        return JSONResponse(
+            {"id": prev["id"], "thread": prev["thread"], "recipient": to}
+        )
+    turn_no = 1
+    if kind in ("ask", "followup") and len(body) > MAX_QUESTION:
+        return error(400)
+    if prior is not None:
+        last = db.execute(
+            """select id,recipient,kind,round_no from messages left join dialogue on mid=id
+            where thread=? order by id desc limit 1""",
+            (thread,),
+        ).fetchone()
+        age = 0
+        if kind == "followup":
             root = db.execute(
-                "select id,sender from messages where thread=? order by id limit 1",
+                "select created from messages where thread=? order by id limit 1",
                 (thread,),
             ).fetchone()
-            if root["sender"] != me:
-                record(db, root["id"], "answered")
-        return JSONResponse({"id": mid, "thread": target, "recipient": to}, 201)
+            age = int(time.time()) - root["created"]
+        turn_no = advance(last, prior, me, kind, age)
+        if turn_no is None:
+            return error(409)
+        if (
+            kind == "followup"
+            and db.execute(
+                """select 1 from messages where thread=? and sender=? and trim(body)=trim(?)""",
+                (thread, me, body),
+            ).fetchone()
+        ):
+            return error(409)
+    target = thread or uuid4().hex
+    mid = db.execute(
+        "insert into messages(thread,sender,recipient,body,created,request_id,parent,channel) values(?,?,?,?,?,?,?,?)",
+        (target, me, to, body, int(time.time()), key, thread, scope or None),
+    ).lastrowid
+    if kind:
+        db.execute("insert into dialogue values(?,?,?,?)", (mid, kind, turn_no, prior))
+    if not thread or kind == "followup":
+        record(db, mid, "sent")
+    else:
+        question = db.execute(
+            """select id,sender from messages where thread=? and exists(
+            select 1 from events where mid=messages.id and state='sent') order by id desc limit 1""",
+            (thread,),
+        ).fetchone()
+        if question and question["sender"] != me:
+            record(db, question["id"], "clarified" if kind == "clarify" else "answered")
+    return JSONResponse({"id": mid, "thread": target, "recipient": to}, 201)
 
 
 def app(path):
     initialize(path)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        # A separate SQLite file provides a cross-platform, process-lifetime lock.
+        guard = path.resolve().with_name(path.resolve().name + ".lock")
+        with closing(sqlite3.connect(guard, timeout=0)) as lock:
+            try:
+                lock.execute("begin exclusive")
+            except sqlite3.OperationalError as exc:
+                raise RuntimeError(
+                    "MyPeople Hub requires one process per database"
+                ) from exc
+            yield
+
     listeners = {}
     watchers = {}
 
@@ -622,6 +751,7 @@ def app(path):
                     data.get("mid"),
                     data.get("state"),
                     data.get("detail", ""),
+                    token,
                 )
                 if response.status_code == 200:
                     notify(json.loads(response.body)["thread"])
@@ -677,7 +807,7 @@ def app(path):
                             raise ValueError
                         if msg["tracked"]:
                             await run_in_threadpool(
-                                report, path, me, msg["id"], "delivered", ""
+                                report, path, me, msg["id"], "delivered", "", token
                             )
                             notify(msg["thread"])
                         after = msg["id"]
@@ -730,6 +860,7 @@ def app(path):
         result = await run_in_threadpool(dispatch, path, auth[7:], data)
         if data.get("action") == "contacts" and result.status_code == 200:
             account = json.loads(result.body)
+            account["dialogue"] = 1
             for contact in account["contacts"]:
                 contact["online"] = contact["handle"] in listeners
             return JSONResponse(account)
@@ -739,11 +870,12 @@ def app(path):
         return JSONResponse({"service": "MyPeople", "ok": True})
 
     return Starlette(
+        lifespan=lifespan,
         routes=[
             WebSocketRoute("/ws", stream),
             Route("/health", health),
             Route("/v1", rpc, methods=["POST"]),
-        ]
+        ],
     )
 
 
@@ -763,6 +895,10 @@ def main():
         add.add_argument("handle")
         add.add_argument("name")
         add.add_argument("profile", type=Path)
+    rotate = commands.add_parser("rotate")
+    rotate.add_argument("handle")
+    rotate.add_argument("profile", type=Path)
+    commands.add_parser("revoke").add_argument("handle")
     admin = commands.add_parser("admin")
     admin.add_argument("handle")
     admin.add_argument(
@@ -778,6 +914,8 @@ def main():
     if a.cmd == "serve":
         import uvicorn
 
+        if int(os.environ.get("WEB_CONCURRENCY", "1")) > 1:
+            parser.error("Only one Hub worker is supported")
         if bool(a.cert) != bool(a.key):
             parser.error("TLS requires --cert and --key together")
         uvicorn.run(
@@ -796,7 +934,11 @@ def main():
         )
         return
     initialize(a.db)
-    if a.cmd == "admin":
+    if a.cmd in ("rotate", "revoke"):
+        if a.cmd == "rotate" and not a.profile.name.endswith(".mypeople.json"):
+            parser.error("Use a new private <handle>.mypeople.json path")
+        change_token(a.db, a.handle, getattr(a, "profile", None))
+    elif a.cmd == "admin":
         with closing(connect(a.db)) as db, db:
             db.execute("insert or ignore into admins values(?)", (a.handle,))
             if a.claim:

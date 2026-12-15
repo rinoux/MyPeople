@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from mypeople.dialogue import Result
 from mypeople.history_agent import History
 from mypeople.responder import investigate
 from mypeople.runtime import RECEIPT, command, select_engine
@@ -71,18 +72,27 @@ class InvestigationTest(unittest.TestCase):
                 h.read_history(2)
 
     def test_missing_engine_receipt(self):
-        with patch("mypeople.responder.run_agent") as run:
-            self.assertEqual(investigate({}, "能收到吗？"), RECEIPT)
+        with patch("mypeople.investigation.run_agent") as run:
+            self.assertEqual(investigate({}, "能收到吗？").text, RECEIPT)
             run.assert_not_called()
 
     def test_exact_question_no_prefilter(self):
         with patch(
-            "mypeople.responder.run_agent", return_value=("已核实", [], {"reads": 1})
+            "mypeople.investigation.run_agent",
+            return_value=(Result("answer", "已核实"), [], {"reads": 1}),
         ) as run:
-            self.assertEqual(investigate({}, "进度？", engine=self.engine), "已核实")
+            self.assertEqual(
+                investigate({}, "进度？", engine=self.engine).text, "已核实"
+            )
             run.assert_called_once_with(self.engine, {}, "进度？")
-            run.return_value = ("私密资料" * 11, ["私密资料" * 12], {})
-            self.assertNotIn("私密资料", investigate({}, "进度？", engine=self.engine))
+            run.return_value = (
+                Result("answer", "私密资料" * 11),
+                ["私密资料" * 12],
+                {},
+            )
+            self.assertNotIn(
+                "私密资料", investigate({}, "进度？", engine=self.engine).text
+            )
 
     def test_choose_fallback(self):
         other = {"kind": "claude", "exe": "claude"}

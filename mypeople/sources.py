@@ -10,6 +10,7 @@ from compression import zstd
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -21,6 +22,8 @@ class Session:
     workspace: str
     updated: int
     events: Callable[[], Iterable]
+    raw: Callable[[], Iterable] | None = None
+    projection: bool = False
 
 
 def stamp(value):
@@ -62,11 +65,16 @@ def readonly(path):
         yield conn
 
 
-def codex_items(conn, key):
+def projected(conn, key):
     sql = """SELECT created_at_ms,item_json FROM thread_items WHERE thread_id=?
         AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall','fileChange')
         ORDER BY rollout_ordinal"""
-    for time, record in conn.execute(sql, (key,)):
+    for at, item in conn.execute(sql, (key,)):
+        yield at, item.encode() if isinstance(item, str) else item
+
+
+def codex_items(rows):
+    for time, record in rows:
         obj = json.loads(record)
         kind = obj["type"]
         if kind == "userMessage":
@@ -86,24 +94,29 @@ def codex(home):
     state, history = root / "state_5.sqlite", root / "thread_history_1.sqlite"
     if state.is_file() and history.is_file():
         with readonly(state) as meta, readonly(history) as data:
-            positions = dict(
-                data.execute(
-                    "select thread_id,next_rollout_ordinal from thread_history_projection_state"
-                )
-            )
+            positions = {}
+            visible = set()
+            for (
+                key,
+                ordinal,
+                has_messages,
+            ) in data.execute("""select p.thread_id,p.next_rollout_ordinal,
+                exists(select 1 from thread_items t where t.thread_id=p.thread_id and item_type in ('userMessage','agentMessage'))
+                from thread_history_projection_state p"""):
+                positions[key] = ordinal
+                if has_messages:
+                    visible.add(key)
+            base = (root / "sessions").resolve()
             for key, updated, title, cwd, rollout in meta.execute(
                 "select id,updated_at_ms,title,cwd,rollout_path from threads where archived=0"
             ):
                 path = Path(rollout or "")
                 if (
                     path.suffix == ".jsonl"
+                    and key not in visible
                     and path.is_file()
                     and not path.is_symlink()
-                    and path.resolve().is_relative_to((root / "sessions").resolve())
-                    and not data.execute(
-                        "select 1 from thread_items where thread_id=? and item_type in ('userMessage','agentMessage') limit 1",
-                        (key,),
-                    ).fetchone()
+                    and path.resolve().is_relative_to(base)
                 ):
                     stat = path.stat()
                     yield Session(
@@ -113,6 +126,7 @@ def codex(home):
                         cwd or "",
                         stamp(updated),
                         lambda f=path: records(f, "codex"),
+                        lambda f=path: raw_lines(f),
                     )
                     continue
                 if key in positions:
@@ -122,7 +136,9 @@ def codex(home):
                         title or "",
                         cwd or "",
                         stamp(updated),
-                        lambda k=key: codex_items(data, k),
+                        lambda k=key: codex_items(projected(data, k)),
+                        lambda k=key: projected(data, k),
+                        True,
                     )
         return
     yield from files(home, ".codex/sessions", "*.jsonl", "codex")
@@ -234,13 +250,23 @@ def decode(source, obj):
         yield resource(obj.get("name", kind), obj.get("arguments") or obj.get("output"))
 
 
-def records(path, source):
+def raw_lines(path):
     opener = zstd.open if path.suffix == ".zstd" else open
     with opener(path, "rb") as stream:
         for line in stream:
             if not line.strip():
                 continue
-            yield from decode(source, json.loads(line))
+            yield None, line
+
+
+def records(path, source):
+    for _, line in raw_lines(path):
+        yield from decode(source, json.loads(line))
+
+
+@lru_cache(maxsize=2048)
+def cached_project_dirs(path, source, revision):
+    return project_dirs(path, source)
 
 
 def project_dirs(path, source):
@@ -272,20 +298,46 @@ def files(home, folder, pattern, source, metadata=None):
     root = home / folder
     if not root.is_dir():
         return
-    for foldername, _, names in os.walk(root, onerror=raise_error):
+    resolved = root.resolve()
+    for foldername, dirs, names in os.walk(root, onerror=raise_error):
+        if source == "agy" and Path(foldername).parent == root:
+            # Current clients put the transcript in one fixed log directory alongside large artifact trees.
+            log = Path(foldername) / ".system_generated" / "logs" / pattern
+            if (
+                log.is_file()
+                and not log.is_symlink()
+                and log.resolve().is_relative_to(resolved)
+            ):
+                dirs.clear()
+                foldername = log.parent
+                names = [pattern]
+        if source == "agy":
+            if pattern not in names:
+                continue
+            names = [pattern]
         for name in names:
             path = Path(foldername) / name
             if (
                 not path.match(pattern)
                 or path.is_symlink()
-                or not path.resolve().is_relative_to(root.resolve())
+                or not path.resolve().is_relative_to(resolved)
             ):
                 continue
             stat = path.stat()
             key = path.relative_to(home).as_posix()
             title, cwd = "", ""
             if source in ("dsh", "claude"):
-                cwd = project_dirs(path, source)
+                cwd = cached_project_dirs(
+                    path,
+                    source,
+                    (
+                        stat.st_dev,
+                        stat.st_ino,
+                        stat.st_ctime_ns,
+                        stat.st_mtime_ns,
+                        stat.st_size,
+                    ),
+                )
             if source == "workbuddy" and metadata is not None:
                 with path.open("rb") as stream:
                     session = (
@@ -309,6 +361,7 @@ def files(home, folder, pattern, source, metadata=None):
                 cwd or "",
                 int(stat.st_mtime),
                 lambda f=path: records(f, source),
+                lambda f=path: raw_lines(f),
             )
 
 
@@ -343,7 +396,9 @@ def agy(home):
         )
 
 
-SOURCES = {
+type HistorySource = Callable[[Path], Iterable[Session]]
+
+SOURCES: dict[str, HistorySource] = {
     "codex": codex,
     "agy": agy,
     "orca": orca,

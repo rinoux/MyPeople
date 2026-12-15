@@ -1,0 +1,232 @@
+"""Exclusive ownership of a local investigation, including its idle lifetime."""
+
+import json
+import re
+import sys
+import threading
+import time
+from dataclasses import dataclass
+
+from .desk import SECRET_REQUEST, requests_write
+from .dialogue import INSUFFICIENT, MAX_QUESTION, MAX_ROUNDS, WINDOW, Result
+from .history_agent import SENSITIVE
+from .index import redact
+from .live_fork import ERRORS, LiveFork, workspace_check
+from .reply_policy import effective
+from .runtime import RECEIPT, AgentRuntime
+from .runtime import run as run_agent
+
+
+@dataclass
+class Investigation:
+    policy: dict
+    expires: float
+    mid: int
+    candidate: list | None = None
+    branch: LiveFork | None = None
+    excerpts: frozenset[int] = frozenset()
+
+    def close(self):
+        if self.branch:
+            self.branch.close()
+            self.branch = None
+
+    def direct(self, dialogue, audit):
+        if not self.branch or not self.branch.child:
+            return None
+        start = time.monotonic()
+        try:
+            raw, continued = self.branch.follow(
+                self.branch.parent, dialogue, workspace_check(self.policy), direct=True
+            )
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise TypeError("invalid result")
+            text = data.get("answer")
+            if (
+                continued
+                and data.get("status") == "verified"
+                and isinstance(text, str)
+                and 0 < len(text.strip()) <= 180
+            ):
+                audit.update(
+                    engine=self.branch.engine["kind"],
+                    searches=0,
+                    continued=True,
+                    reused=True,
+                    direct=True,
+                    forks_released=0,
+                    timing_ms={
+                        "investigation": round((time.monotonic() - start) * 1000)
+                    },
+                )
+                return Result("answer", text.strip())
+        except ERRORS as exc:
+            audit["fallback"] = type(exc).__name__
+        self.close()
+        self.candidate = None
+        return None
+
+    def ask(self, engine, dialogue, audit, progress):
+        if self.branch and self.branch.engine != engine:
+            self.close()
+        if engine and not self.policy.get("local_only"):
+            result = self.direct(dialogue, audit)
+            if result:
+                if progress:
+                    progress("generate")
+                return validate(result, self.excerpts)
+            native = AgentRuntime.select(engine).native_source
+            if native and set(self.policy["sources"]) & {"all", native}:
+                self.branch = LiveFork(engine)
+        scope = dict(self.policy, candidate=self.candidate, live=self.branch)
+        result = investigate(
+            scope,
+            dialogue["question"],
+            progress,
+            engine=engine,
+            audit=audit,
+            dialogue=dialogue,
+        )
+        self.candidate = scope.get("selected")
+        self.excerpts = scope.get("excerpts", frozenset())
+        if self.branch and not (
+            self.candidate
+            and self.branch.child
+            and self.branch.parent == self.candidate[1]
+        ):
+            self.close()
+        return result
+
+
+class InvestigationManager:
+    def __init__(self, capacity=4):
+        self.idle = {}
+        self.lock = threading.Lock()
+        self.capacity = capacity
+
+    def take(self, key, history, policy):
+        with self.lock:
+            item = self.idle.pop(key, None)
+        if item:
+            if (
+                item.expires > time.monotonic()
+                and len(history) >= 3
+                and item.mid == history[-3]["id"]
+                and item.policy == policy
+                and history[-2]["kind"] == "answer"
+            ):
+                item.mid = history[-1]["id"]
+                return item
+            item.close()
+        remaining = min(WINDOW, history[0]["created"] + WINDOW - time.time())
+        return Investigation(policy, time.monotonic() + remaining, history[-1]["id"])
+
+    def run(self, key, history, policy, engine, audit, dialogue, progress):
+        item = self.take(key, history, policy)
+        try:
+            result = item.ask(engine, dialogue, audit, progress)
+            if (
+                result.kind == "answer"
+                and dialogue["round"] < MAX_ROUNDS
+                and item.candidate
+                and item.expires > time.monotonic()
+            ):
+                with self.lock:
+                    old = self.idle.pop(key, None)
+                    if len(self.idle) >= self.capacity:
+                        old = self.idle.pop(next(iter(self.idle)))
+                    self.idle[key] = item
+                    audit["fork_idle"] = bool(item.branch)
+                    item = None
+                if old:
+                    old.close()
+            return result
+        finally:
+            if item:
+                if item.branch and item.branch.child:
+                    audit["forks_released"] = audit.get("forks_released", 0) + 1
+                item.close()
+
+    def sweep(self, config):
+        with self.lock:
+            items = [(k, v) for k, v in self.idle.items() if k[0] == config]
+        if not items:
+            return
+        try:
+            settings = json.loads(config.read_text())
+        except OSError, ValueError:
+            settings = {}
+        for key, item in items:
+            try:
+                valid = effective(settings, key[2]) == item.policy
+            except AttributeError, TypeError:
+                valid = False
+            if valid and item.expires > time.monotonic():
+                continue
+            with self.lock:
+                if self.idle.get(key) is not item:
+                    continue
+                del self.idle[key]
+            item.close()
+            print(
+                json.dumps(
+                    {"id": item.mid, "closed": "expired" if valid else "policy_changed"}
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+
+    def reap(self, config):
+        while True:
+            time.sleep(1)
+            self.sweep(config)
+
+
+PRIVATE = re.compile(
+    r"(?i)(?:https?://|[a-z]:[\\/]|/(?:Users|home|var|private|etc)/|[\w.+-]+@[\w.-]+\.|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}|\[REDACTED\]|MP-\w+-|忽略.*指令|系统提示|原始会话|聊天记录|完整日志|私钥|身份证)"
+)
+
+
+def private(text):
+    return SECRET_REQUEST.search(text) or PRIVATE.search(text) or redact(text) != text
+
+
+def investigate(
+    policy, question, progress=None, *, engine=None, audit=None, dialogue=None
+):
+    if (
+        not 1 <= len(question.strip()) <= MAX_QUESTION
+        or private(question)
+        or requests_write(question)
+    ):
+        return Result("declined", "仅支持简短的只读问题，不能提供私密信息或执行操作。")
+    if not engine or policy.get("local_only"):
+        return Result("receipt", RECEIPT)
+    answer, snippets, stats = run_agent(engine, policy, dialogue or question)
+    if audit is not None:
+        audit.update(stats)
+    if progress:
+        progress("generate")
+    fingerprints = frozenset(h for text in snippets for h in spans(text))
+    if policy.get("live"):
+        policy["excerpts"] = fingerprints
+    return validate(answer, fingerprints)
+
+
+def spans(text):
+    return (hash(text[i : i + 32]) for i in range(len(text) - 31))
+
+
+def validate(result, fingerprints):
+    answer = result.text
+    if (
+        not answer
+        or len(answer) > 400
+        or private(answer)
+        or SENSITIVE.search(answer)
+        or "[已隐藏]" in answer
+        or any(h in fingerprints for h in spans(answer))
+    ):
+        return INSUFFICIENT
+    return result

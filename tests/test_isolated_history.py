@@ -124,3 +124,31 @@ class IsolatedHistoryTest(unittest.TestCase):
         with patch("mypeople.history_agent.snapshot_answer") as ask:
             self.assertTrue(h.fork_history(hit["session"])["unavailable"])
             ask.assert_not_called()
+
+    def test_snapshot_can_request_one_scoped_expansion(self):
+        self.policy["sources"] = ["claude"]
+        h = History(self.home, self.policy)
+        messages = [
+            (
+                "assistant",
+                i,
+                "主题" if i == 1 else "hidden-fact" if i == 12 else "context",
+            )
+            for i in range(1, 26)
+        ]
+        sess = Session("a", "1", "", str(self.allowed), 30, lambda: iter(messages))
+        with patch.dict(SOURCES, {"claude": lambda home: [sess]}):
+            hit = h.search_history("主题")["matches"][0]
+
+        def answer(engine, q, evidence):
+            return (
+                "核验成功"
+                if any("hidden-fact" in row["text"] for row in evidence)
+                else '{"lookup":"hidden-fact"}'
+            )
+
+        with patch("mypeople.history_agent.snapshot_answer", side_effect=answer) as ask:
+            result = h.fork_history(hit["session"])
+            self.assertTrue(result["expanded"])
+            self.assertEqual(result["answer"], "核验成功")
+            self.assertEqual(ask.call_count, 2)

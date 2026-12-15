@@ -106,12 +106,16 @@ class Library:
                 if freshness == "latest"
                 or (freshness == "auto" and time.time() - ages.get(s, 0) >= 300)
             ]
+            started = time.perf_counter()
             changes = sync(db, self.home, due, self.allows_workspace)
+            sync_ms = round((time.perf_counter() - started) * 1000)
+            indexed_at = {}
             warnings = []
             for s in allowed:
                 row = db.execute(
-                    "select report from scans where source=?", (s,)
+                    "select report,at from scans where source=?", (s,)
                 ).fetchone()
+                indexed_at[s] = row[1] if row else None
                 if (
                     not row
                     or json.loads(row[0]).get("errors")
@@ -186,6 +190,8 @@ class Library:
                     break
             return {
                 "matches": hits,
+                "sync_ms": sync_ms,
+                "indexed_at": indexed_at,
                 "mode": "recent" if not terms else join.strip().lower(),
                 "incomplete_sources": warnings,
             }

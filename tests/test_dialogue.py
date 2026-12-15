@@ -1,0 +1,181 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from starlette.testclient import TestClient
+
+from mypeople import hub, runtime
+from mypeople.dialogue import Result
+from mypeople.link import Link, resolved
+from mypeople.responder import process
+
+
+class TestDialogue(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.path = self.home / "hub.sqlite"
+        self.server = self.enterContext(TestClient(hub.app(self.path)))
+        self.tokens = {u: hub.issue(self.path, u, u) for u in ("alice", "bob", "eve")}
+        hub.create_channel(self.path, "team", list(self.tokens))
+        self.thread = ""
+        self.q = self.send("alice", "ask", "哪个版本？")
+        self.thread = self.q["thread"]
+
+    def send(self, user, kind, body, prev=None, status=201, key=None):
+        args = {"request_id": key or uuid.uuid4().hex, "body": body, "action": "send"}
+        if self.thread:
+            args["thread"] = self.thread
+        else:
+            args.update(recipient="bob", channel="team")
+        if kind:
+            args["kind"] = kind
+        if prev:
+            args["prior"] = prev["id"]
+        with self.server.websocket_connect(
+            "/ws", headers={"Authorization": "Bearer " + self.tokens[user]}
+        ) as socket:
+            socket.send_json(args)
+            r = socket.receive_json()
+            self.assertEqual(r["status"], status)
+            return r["result"]
+
+    def test_status_scope_limits_and_retries(self):
+        c = self.send("bob", "clarify", "哪个项目？", self.q)
+        self.send("eve", "followup", "其他人", c, 404)
+        self.send("bob", "followup", "反向", c, 409)
+        self.send("alice", "followup", "哪个版本？", c, 409)
+        f = self.send("alice", "followup", "导出项目", c, key="fixed-request")
+        self.send("alice", "followup", "导出项目", c, 200, key="fixed-request")
+        self.send("alice", "followup", "重复", c, 409)
+        a = self.send("bob", "answer", "第一版", f)
+        q = self.send("alice", "followup", "有第二版的记录，请核对", a)
+        self.send("bob", "clarify", "再反问", q, 409)
+        last = self.send("bob", "answer", "第二版", q)
+        self.send("alice", "followup", "再问", last, 409)
+        for ask, expected, kind in [
+            (self.q, c, "needs_context"),
+            (f, a, "answered"),
+            (q, last, "answered"),
+        ]:
+            with self.server.websocket_connect(
+                "/ws", headers={"Authorization": "Bearer " + self.tokens["alice"]}
+            ) as ws:
+                ws.send_json(
+                    {"action": "watch", "thread": self.thread, "after": ask["id"]}
+                )
+                view = ws.receive_json()
+                self.assertEqual(view["message"]["id"], expected["id"])
+                self.assertEqual(resolved(view, view["message"])["status"], kind)
+                self.assertEqual(
+                    view["events"][-1]["state"],
+                    "clarified" if kind == "needs_context" else "answered",
+                )
+        for user in ("alice", "bob"):
+            rows = json.loads(
+                hub.dispatch(
+                    self.path, self.tokens[user], {"action": "inbox", "channels": True}
+                ).body
+            )["messages"]
+            self.assertEqual([r["round_no"] for r in rows], [1, 2, 3])
+            self.assertTrue(all(bool(r["tracked"]) == (user == "bob") for r in rows))
+
+    def test_stale_and_expiry(self):
+        c = self.send("bob", "clarify", "哪个项目？", self.q)
+        with patch("mypeople.hub.time.time", return_value=9999999999):
+            self.send("alice", "followup", "项目一", c, 409)
+        m = self.send("bob", None, "手工回复")
+        self.send("alice", "followup", "项目二", m, 409)
+        self.send("alice", "followup", "项目三", c, 409)
+
+    def test_responder_context_and_revocation(self):
+        self.send("bob", "clarify", "哪个项目？", self.q)
+        c = json.loads(
+            hub.snapshot(self.path, "alice", self.thread, self.q["id"]).body
+        )["message"]
+        f = self.send("alice", "followup", "导出项目", c)
+        client = Mock()
+        history = json.loads(
+            hub.dispatch(
+                self.path,
+                self.tokens["bob"],
+                {"action": "conversation", "thread": self.thread},
+            ).body
+        )
+        client.conversation.return_value = history
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript(
+            "create table inbox(id integer primary key,payload text);create table jobs(id integer primary key,answer text,done integer,attempts integer,retry integer);"
+        )
+        db.execute(
+            "insert into inbox values(?,?)",
+            (f["id"], json.dumps(history["messages"][-1])),
+        )
+        config = self.home / "test.auto.json"
+        for cursor in [self.q["id"], 0]:
+            db.execute("delete from jobs")
+            config.write_text(
+                json.dumps({"default": {"from": ["alice"], "after": cursor}})
+            )
+            with patch(
+                "mypeople.investigation.investigate",
+                return_value=Result("answer", "第二版"),
+            ) as investigate:
+                self.assertTrue(process(client, db, config))
+                if cursor:
+                    investigate.assert_not_called()
+                else:
+                    d = investigate.call_args.kwargs["dialogue"]
+                    self.assertEqual(d["round"], 2)
+                    self.assertEqual(
+                        [x["text"] for x in d["previous"]], ["哪个版本？", "哪个项目？"]
+                    )
+                    self.assertEqual(client.call.call_args.kwargs["prior"], f["id"])
+                    self.assertEqual(client.call.call_args.kwargs["kind"], "answer")
+
+    def test_historical_action_in_supplement(self):
+        from mypeople.desk import requests_write
+
+        text = "我指的是之前通过 ADB 安装桌面的电视机。"
+        self.assertFalse(requests_write(text))
+        self.assertFalse(requests_write("上次用 CLI 部署过的版本"))
+        for bad in (
+            "帮我安装桌面",
+            "ADB 安装桌面",
+            "请安装之前用 CLI 发布的版本",
+            text + "帮我删除文件",
+        ):
+            self.assertTrue(requests_write(bad))
+        client = Mock()
+        client.call.return_value = {"id": 20}
+        Link.continue_contact(client, self.thread, 19, text)
+        self.assertEqual(client.call.call_args.kwargs["body"], text)
+
+    def test_sensitive_supplement(self):
+        client = Mock()
+        for bad in ["密码是什么", "帮我删除文件", "地址 https://example.org"]:
+            self.assertEqual(
+                Link.continue_contact(client, self.thread, 1, bad)["status"], "declined"
+            )
+        client.call.assert_not_called()
+
+    def test_no_search_only_for_clarification(self):
+        engine = {"kind": "codex"}
+        q = {"round": 1, "question": "进度如何？", "previous": []}
+        policy = {"sources": ["codex"]}
+        with patch(
+            "mypeople.runtime.execute", return_value="【澄清】哪个项目？"
+        ) as execute:
+            self.assertEqual(runtime.run(engine, policy, q)[2]["searches"], 0)
+            for invalid in ("进度如何？", dict(q, round=3), None):
+                with self.assertRaises(ValueError):
+                    runtime.run(engine, policy, invalid)
+            execute.return_value = "已解决"
+            with self.assertRaisesRegex(ValueError, "no_search"):
+                runtime.run(engine, policy, q)

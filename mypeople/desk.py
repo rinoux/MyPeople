@@ -13,6 +13,17 @@ WRITE = re.compile(
     r"|\b(?:git\s+(?:push|commit|merge)|deploy|delete|restart|send|execute|publish|modify|edit)\b",
     re.IGNORECASE,
 )
+# Spaces around a product name in a past-tense modifier do not start a new instruction.
+PAST_ACTION = re.compile(
+    r"((?:之前|此前|上次|以前|当时|曾经|过去|已经)\s*(?:通过|使用|用|借助)\s*[a-zA-Z][a-zA-Z0-9.+_-]{0,23})[ \t]+"
+    r"(?=(?:安装|部署|发布|提交|合并|修复|创建|删除|修改)(?:过|了)?[\w.-]{0,16}的[\w])"
+)
+
+
+def requests_write(text):
+    return bool(WRITE.search(PAST_ACTION.sub(r"\1", text)))
+
+
 SECRET_REQUEST = re.compile(
     r"密码|密钥|凭据|令牌|\b(?:api[_ -]?key|token|cookie|password|secret)\b",
     re.IGNORECASE,
@@ -127,7 +138,7 @@ class Desk:
         question = question.strip()
         if not question or len(question) > 300:
             raise ValueError("请输入 1 到 300 字的问题")
-        if SECRET_REQUEST.search(question) or WRITE.search(question):
+        if SECRET_REQUEST.search(question) or requests_write(question):
             return {
                 "status": "denied",
                 "reply": "仅支持查询和核验，不执行变更、发送消息或提供凭据。",
@@ -146,7 +157,7 @@ class Desk:
                 "reply": "请给出一个具体编号或主题，便于单独核对。",
                 "evidence": [],
             }
-        result = self.lib.context_search(query, limit=12, freshness="latest")
+        result = self.lib.context_search(query, limit=12, freshness="auto")
         warnings = set(result["incomplete_sources"])
         groups = {}
         with closing(connect(self.lib.path)) as db:

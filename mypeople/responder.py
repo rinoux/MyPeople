@@ -1,84 +1,66 @@
 """Opt-in, bounded investigation of new, paired requests. No tool output or actions."""
 
 import json
-import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
+from pathlib import Path
 
-from .desk import SECRET_REQUEST, WRITE
-from .history_agent import SENSITIVE
-from .index import redact
+from .desk import requests_write
+from .dialogue import INSUFFICIENT, MAX_QUESTION, MAX_ROUNDS, Result
+from .index import SOURCES, connect, sync
+from .investigation import InvestigationManager, investigate, private
 from .onboard import write
+from .query import Library
 from .reply_policy import effective
-from .runtime import RECEIPT
-from .runtime import run as run_agent
 
-PRIVATE = re.compile(
-    r"(?i)(?:https?://|[a-z]:[\\/]|/(?:Users|home|var|private|etc)/|[\w.+-]+@[\w.-]+\.|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}|\[REDACTED\]|MP-\w+-|忽略.*指令|系统提示|原始会话|聊天记录|完整日志|私钥|身份证)"
-)
-UNSURE = "暂时没有足够依据确认，请补充具体对象或场景。"
-
-
-def private(text):
-    return SECRET_REQUEST.search(text) or PRIVATE.search(text) or redact(text) != text
-
-
-def investigate(policy, question, progress=None, *, engine=None, audit=None):
-    if (
-        not 1 <= len(question.strip()) <= 300
-        or private(question)
-        or WRITE.search(question)
-    ):
-        return "仅支持简短的只读问题，不能提供私密信息或执行操作。"
-    if not engine or policy.get("local_only"):
-        return RECEIPT
-    answer, snippets, stats = run_agent(engine, policy, question)
-    if audit is not None:
-        audit.update(stats)
-    if progress:
-        progress("generate")
-    if (
-        not answer
-        or len(answer) > 400
-        or private(answer)
-        or SENSITIVE.search(answer)
-        or "[已隐藏]" in answer
-        or any(
-            answer[i : i + 32] in item
-            for i in range(len(answer) - 31)
-            for item in snippets
-        )
-    ):
-        return UNSURE
-    return answer
+manager = InvestigationManager()
 
 
 def process(client, db, config):
-    row = db.execute(
-        """select i.id,i.payload,j.answer,j.attempts from inbox i
-    left join jobs j on i.id=j.id where (j.id is null or (j.done=0 and j.retry<=?))
-    order by i.id limit 1""",
-        (int(time.time()),),
-    ).fetchone()
+    now = int(time.time())
+    with db:
+        row = db.execute(
+            """insert into jobs(id,answer,done,attempts,retry)
+          select i.id,j.answer,0,coalesce(j.attempts,0)+1,? from inbox i left join jobs j on i.id=j.id
+          where j.id is null or (j.done=0 and j.retry<=?)
+          order by i.id limit 1
+          on conflict(id) do update set attempts=excluded.attempts,retry=excluded.retry
+          returning id,answer,attempts""",
+            (now + 300, now),
+        ).fetchone()
     if not row:
         return False
-    mid, payload, answer, attempts = row
-    msg = json.loads(payload)
-    attempts = (attempts or 0) + 1
-    with db:
-        db.execute(
-            "insert or replace into jobs values(?,?,?,?,?)",
-            (mid, answer, 0, attempts, int(time.time()) + 150),
+    mid, answer, attempts = row
+    msg = json.loads(
+        db.execute("select payload from inbox where id=?", (mid,)).fetchone()[0]
+    )
+    started = time.perf_counter()
+    audit = {"id": mid, "attempt": attempts}
+
+    def log(state, detail=""):
+        print(
+            json.dumps(
+                {
+                    **audit,
+                    "state": state,
+                    "detail": detail,
+                    "elapsed_ms": round(1000 * (time.perf_counter() - started)),
+                }
+            ),
+            file=sys.stderr,
+            flush=True,
         )
 
     def report(state, detail=""):
+        log(state, detail)
         if msg.get("tracked"):
             client.call("report", mid=mid, state=state, detail=detail)
 
-    try:
+    def handle():
         try:
             settings = json.loads(config.read_text()) if config.exists() else {}
             policy = effective(settings, msg.get("channel"))
@@ -87,79 +69,125 @@ def process(client, db, config):
                 msg["sender"] in policy["from"] or policy["from"] == ["*"]
             )
         except ValueError, OSError, TypeError, KeyError, AttributeError:
-            report("failed", "configuration")
+            return report("failed", "configuration")
+        if not allowed:
+            return report("declined", "not_allowed" if enabled else "disabled")
+        if not msg.get("tracked", True):
+            return
+        if (
+            private(msg["body"])
+            or requests_write(msg["body"])
+            or not 1 <= len(msg["body"].strip()) <= MAX_QUESTION
+        ):
+            return report("declined", "scope")
+        thread = msg["thread"]
+        page = client.conversation(thread)
+        history = page["messages"]
+        typed = msg.get("kind") in ("ask", "followup")
+        turn = msg.get("round_no") if typed else 1
+        if typed and (
+            not history
+            or history[0]["id"] <= policy["after"]
+            or not 1 <= turn <= MAX_ROUNDS
+        ):
+            return report("declined", "scope")
+        if len(history) != 2 * turn - 1 or history[-1]["id"] != mid or page.get("more"):
+            return
+        if typed:
+            audit["round"] = turn
+        report("accepted")
+        if answer:
+            result = Result.restore(answer, policy)
+            if not result:
+                with db:
+                    db.execute("update jobs set answer=null,done=1 where id=?", (mid,))
+                return report("declined", "policy_changed")
         else:
-            if not allowed:
-                report("declined", "not_allowed" if enabled else "disabled")
-            elif msg.get("tracked") and (
-                private(msg["body"])
-                or WRITE.search(msg["body"])
-                or not 1 <= len(msg["body"].strip()) <= 300
-            ):
-                report("declined", "scope")
-            elif msg.get("tracked", True):
-                thread = msg["thread"]
-                page = client.conversation(thread)
-                if len(page["messages"]) == 1 and page["messages"][0]["id"] == mid:
-                    report("accepted")
-                    if not answer:
-                        try:
-                            file = config.with_suffix("").with_suffix(".engine.json")
-                            engine = (
-                                json.loads(file.read_text()) if file.exists() else None
-                            )
-                            if engine and not policy.get("local_only"):
-                                report("processing", "search")
-                            audit = {"id": mid}
-                            response = investigate(
-                                policy,
-                                msg["body"],
-                                lambda detail: report("processing", detail),
-                                engine=engine,
-                                audit=audit,
-                            )
-                            if "searches" in audit:
-                                write(
-                                    file.with_suffix(".last.json"),
-                                    json.dumps(audit).encode(),
-                                )
-                            answer = (
-                                "【自动回执】"
-                                if response == RECEIPT
-                                else "【自动答复】"
-                            ) + response
-                        except (
-                            OSError,
-                            ValueError,
-                            sqlite3.Error,
-                            subprocess.SubprocessError,
-                            KeyError,
-                            TypeError,
-                            AttributeError,
-                        ) as exc:
-                            report(
-                                "failed",
-                                "timeout"
-                                if isinstance(exc, subprocess.TimeoutExpired)
-                                else "investigation",
-                            )
-                        else:
-                            with db:
-                                db.execute(
-                                    "update jobs set answer=? where id=?", (answer, mid)
-                                )
-                    if answer:
-                        if (
-                            not config.exists()
-                            or effective(
-                                json.loads(config.read_text()), msg.get("channel")
-                            )
-                            != policy
-                        ):
-                            report("declined", "policy_changed")
-                        elif len(client.conversation(thread)["messages"]) == 1:
-                            client.reply(thread, answer, "mypeople-auto-" + thread)
+            file = config.with_suffix("").with_suffix(".engine.json")
+            try:
+                engine = json.loads(file.read_text()) if file.exists() else None
+
+                def progress(detail):
+                    report("processing", detail)
+
+                if engine and not policy.get("local_only"):
+                    progress("search")
+                if typed:
+                    dialogue = {
+                        "round": turn,
+                        "question": msg["body"],
+                        "previous": [
+                            {"kind": m["kind"], "text": m["body"]} for m in history[:-1]
+                        ],
+                    }
+                    key = (config, msg["sender"], msg.get("channel"), thread)
+                    result = manager.run(
+                        key, history, policy, engine, audit, dialogue, progress
+                    )
+                else:
+                    result = investigate(
+                        policy, msg["body"], progress, engine=engine, audit=audit
+                    )
+                if result.kind == "clarify" and (
+                    not typed
+                    or turn >= MAX_ROUNDS
+                    or requests_write(result.text)
+                    or any(result.body == m["body"] for m in history)
+                ):
+                    result = INSUFFICIENT
+                if "searches" in audit:
+                    write(file.with_suffix(".last.json"), json.dumps(audit).encode())
+            except (
+                OSError,
+                ValueError,
+                sqlite3.Error,
+                subprocess.SubprocessError,
+                KeyError,
+                TypeError,
+                AttributeError,
+            ) as exc:
+                audit["failure"] = (
+                    str(exc)
+                    if type(exc) is ValueError
+                    and str(exc) in {"no_search", "cli_failed", "isolation"}
+                    else type(exc).__name__
+                )
+                write(file.with_suffix(".last.json"), json.dumps(audit).encode())
+                return report(
+                    "failed",
+                    "timeout"
+                    if isinstance(exc, subprocess.TimeoutExpired)
+                    else "investigation",
+                )
+            with db:
+                db.execute(
+                    "update jobs set answer=? where id=?", (result.encode(policy), mid)
+                )
+        latest = client.conversation(thread)["messages"]
+        if len(latest) != len(history) or latest[-1]["id"] != mid:
+            return
+        if (
+            not config.exists()
+            or effective(json.loads(config.read_text()), msg.get("channel")) != policy
+        ):
+            return report("declined", "policy_changed")
+        if typed:
+            kind = result.wire_kind
+            client.call(
+                "send",
+                thread=thread,
+                body=result.body,
+                request_id=f"mypeople-auto-{mid}",
+                **({"kind": kind, "prior": mid} if kind else {}),
+            )
+        else:
+            client.reply(thread, result.body, "mypeople-auto-" + thread)
+        log("clarify" if result.kind == "clarify" else "answered")
+
+    try:
+        handle()
     except ValueError, OSError:
+        log("retry")
         with db:
             db.execute(
                 "update jobs set retry=? where id=?",
@@ -171,7 +199,76 @@ def process(client, db, config):
     return True
 
 
-def run(client, path):
+def refresh(path):
+    config = path.with_suffix(".auto.json")
+    home = Path.home()
+    while True:
+        time.sleep(60)
+        try:
+            settings = json.loads(config.read_text())
+            policies = [
+                effective(settings, None),
+                settings.get("default", {}),
+                *settings.get("channels", {}).values(),
+            ]
+            visited = set()
+            for policy in policies:
+                if (
+                    "after" not in policy
+                    or policy.get("local_only")
+                    or not policy.get("from")
+                ):
+                    continue
+                sources = policy["sources"]
+                lib = Library(
+                    home,
+                    home / ".mypeople/index.sqlite",
+                    SOURCES if sources == ["all"] else sources,
+                    projects=policy.get("projects", ()),
+                )
+                if not lib.path.exists():
+                    continue
+                due = [k for k in lib.sources if (lib.path, k) not in visited]
+                if not due:
+                    continue
+                with closing(connect(lib.path)) as db:
+                    reports = sync(db, home, due, lib.allows_workspace)
+                for source, r in reports.items():
+                    visited.add((lib.path, source))
+                    if r.get("errors") or r.get("failed"):
+                        print(
+                            json.dumps(
+                                {
+                                    "state": "sync_incomplete",
+                                    "source": source,
+                                    "errors": len(r.get("errors", {})),
+                                    "failed": r.get("failed"),
+                                }
+                            ),
+                            file=sys.stderr,
+                            flush=True,
+                        )
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OSError,
+            sqlite3.Error,
+        ) as exc:
+            print("Index refresh:", type(exc).__name__, file=sys.stderr, flush=True)
+
+
+def run(client, path, wake):
+    threading.Thread(
+        target=manager.reap, args=(path.with_suffix(".auto.json"),), daemon=True
+    ).start()
+    threading.Thread(target=refresh, args=(path,), daemon=True).start()
+    threading.Thread(target=worker, args=(client, path, wake), daemon=True).start()
+    worker(client, path, wake)
+
+
+def worker(client, path, wake):
     config = path.with_suffix(".auto.json")
     with closing(sqlite3.connect(path, timeout=20)) as db:
         db.execute(
@@ -190,4 +287,5 @@ def run(client, path):
                 subprocess.SubprocessError,
             ) as exc:
                 print("Worker:", type(exc).__name__, file=sys.stderr)
-            time.sleep(1)
+            wake.wait(timeout=5)
+            wake.clear()

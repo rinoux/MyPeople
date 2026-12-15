@@ -8,11 +8,13 @@ import time
 import unicodedata
 from compression import zstd
 
-from .sources import SOURCES
+from .sources import SOURCES, codex_items, decode
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
  id TEXT PRIMARY KEY,source TEXT,revision TEXT,title TEXT,workspace TEXT,updated INTEGER);
+CREATE TABLE IF NOT EXISTS prefixes(
+ sid TEXT PRIMARY KEY, entries INTEGER, digest BLOB, seq INTEGER,rid INTEGER,latest INTEGER);
 CREATE TABLE IF NOT EXISTS messages(
  sid TEXT,seq INTEGER,role TEXT,at INTEGER,body TEXT,PRIMARY KEY(sid,seq));
 CREATE VIRTUAL TABLE IF NOT EXISTS idx USING fts5(words,content='',contentless_delete=1);
@@ -82,7 +84,7 @@ def remove(db, sid):
         "delete from idx where rowid in (select rowid from messages where sid=?)",
         (sid,),
     )
-    for table in ("messages", "resources", "refs"):
+    for table in ("messages", "resources", "refs", "prefixes"):
         db.execute(f"delete from {table} where sid=?", (sid,))
     db.execute("delete from sessions where id=?", (sid,))
 
@@ -90,8 +92,54 @@ def remove(db, sid):
 def ingest(db, source, sid, session):
     seq = rid = latest = 0
     title = redact(session.title)[:200]
+    count = 0
+    checksum = hashlib.sha256(
+        json.dumps([session.title, session.workspace, session.projection]).encode()
+    )
+
+    def checked_rows():
+        nonlocal count
+        for at, raw in session.raw():
+            checksum.update(f"{at}/{len(raw)}:".encode())
+            checksum.update(raw)
+            count += 1
+            yield at, raw
+
+    # Check the old prefix before skipping parsing. Edits and truncation must rebuild.
+    previous = (
+        db.execute(
+            "select p.entries,p.digest,p.seq,p.rid,p.latest,s.title from prefixes p join sessions s on p.sid=s.id where p.sid=?",
+            (sid,),
+        ).fetchone()
+        if session.raw
+        else None
+    )
+    rows = checked_rows()
+    if previous:
+        for _ in range(previous[0]):
+            if next(rows, None) is None:
+                break
+    if previous and count == previous[0] and checksum.digest() == previous[1]:
+        seq, rid, latest, title = previous[2:]
+    else:
+        if previous:
+            count = 0
+            checksum = hashlib.sha256(
+                json.dumps(
+                    [session.title, session.workspace, session.projection]
+                ).encode()
+            )
+            rows = checked_rows()
+        remove(db, sid)
+    old_seq, old_rid = seq, rid
     refs = references(title)
-    for role, at, body in session.events():
+    if not session.raw:
+        events = session.events()
+    elif session.projection:
+        events = codex_items(rows)
+    else:
+        events = (event for _, raw in rows for event in decode(source, json.loads(raw)))
+    for role, at, body in events:
         if role == "resource":
             rid += 1
             db.execute(
@@ -122,7 +170,7 @@ def ingest(db, source, sid, session):
         )
     db.executemany("insert or ignore into refs values(?,?)", ((sid, k) for k in refs))
     db.execute(
-        "insert into sessions values(?,?,?,?,?,?)",
+        "insert or replace into sessions values(?,?,?,?,?,?)",
         (
             sid,
             source,
@@ -132,7 +180,12 @@ def ingest(db, source, sid, session):
             latest or session.updated,
         ),
     )
-    return seq, rid
+    if session.raw:
+        db.execute(
+            "insert or replace into prefixes values(?,?,?,?,?,?)",
+            (sid, count, checksum.digest(), seq, rid, latest),
+        )
+    return seq - old_seq, rid - old_rid
 
 
 def sync(db, home, sources, allows_workspace=None):
@@ -164,7 +217,6 @@ def sync(db, home, sources, allows_workspace=None):
                         continue
                     db.execute("savepoint one")
                     try:
-                        remove(db, sid)
                         n, r = ingest(db, source, sid, session)
                         report["changed"] += 1
                         report["messages_written"] += n
