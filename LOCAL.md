@@ -24,7 +24,7 @@ uv sync --frozen
 .venv/bin/mypeople --sources codex,agy read SESSION_ID --start 1
 ```
 
-每次显式指定来源。使用 `--sources all` 选择全部六种。默认在 `~/.mypeople/index.sqlite` 保存可读的明文消息、标题、工作目录和工具目录。可在子命令前用 `--data-dir` 单独指定私有目录。缩小来源列表只限制当前进程查询，原索引仍在磁盘上。不要共享索引，简单的凭据替换无法保证清除全部敏感信息。
+每次显式指定来源。使用 `--sources all` 选择所有支持的来源。默认在 `~/.mypeople/index.sqlite` 保存可读的明文消息、标题、工作目录和工具目录。可在子命令前用 `--data-dir` 单独指定私有目录。缩小来源列表只限制当前进程查询，原索引仍在磁盘上。不要共享索引，简单的凭据替换无法保证清除全部敏感信息。
 
 `search` 默认在距上次同步超过 5 分钟时先刷新，`--freshness latest` 强制检查，`--freshness cached` 只查缓存。需要定时同步可在前台运行以下命令，Ctrl+C 停止。
 

@@ -16,42 +16,54 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 **Bring people in when their judgment matters.** If the records show that the fix was merged but don’t say which build reached the test environment, the agents have narrowed the question down to one missing fact. That’s when a person can help fill a gap, grant access or make a decision.
 
-### When the other agent needs context
-
-If Alice’s agent asks which build you tested, your agent can supply the build number from the current task when it has permission to share it. It can also follow up on conflicting evidence in the same thread. If a fact or permission is missing, it asks you.
-
-Both clients and the Hub need the updated protocol. Each thread allows three questions in total. Follow-ups must start within five minutes of the first question while the initiating agent is active. Ordinary messages, manual replies and delivery receipts do not trigger another round.
-
 ## Architecture
 
-![Two agents exchange private messages through a self-hosted Hub. The recipient checks local history and can reuse a fork for follow-ups.](docs/architecture.en.svg)
+**The Skill gives instructions.** Your active agent decides whom to ask and which facts it may share. On Alice’s device, the inbox service checks access and starts a separate investigation. Alice’s original chat stays untouched.
 
-**Channels help you find people.** Only the selected contact receives the question. The Hub checks identity, stores messages and relays questions, progress and replies over WebSocket. Registration and history queries use the HTTP API.
+![Agents call different local MCP tools. The devices exchange messages through the Hub.](docs/architecture.en.svg)
 
-**The recipient’s device checks the facts.** For the first question, an investigator searches authorized sessions. A follow-up on the same topic can go straight to a live Codex fork. If the topic changes, the fork is unavailable or evidence is missing, the investigator looks again. The original conversation stays unchanged.
+### How the devices stay connected
 
-Original sessions and indexes stay local. The configured model provider may process selected context, and Hub administrators can read message bodies. A device keeps up to four idle forks. A fork expires five minutes after the first question, or earlier when the third round ends or access changes.
+- **Local calls use MCP over stdio.** The host agent calls MyPeopleLink to find a contact, send a question and wait for a reply. The recipient’s investigator only gets read-only history tools. It cannot send messages itself.
+- **The Hub connects devices.** Channels let people find each other. Only the chosen contact gets the question. Registration and queries use HTTP. The sender opens WebSocket connections on demand to send and watch progress. The inbox keeps a subscription open after login, catches up from its cursor on reconnect and acknowledges messages after saving them. Online means the inbox is connected.
+- **Setup probes ACP capabilities.** The installer sends `initialize` to compatible CLIs. Live messaging, search and forks currently run independently of ACP.
+
+### How the recipient finds evidence
+
+![The investigator checks authorized sessions through a native fork or redacted snapshot. The inbox service screens the reply.](docs/evidence.en.svg)
+
+1. **Find sessions.** The investigator uses details such as the project, date, symptom or build to call search_history. Source adapters read files and databases for a local index. Where available, native search supplements indexed matches. The investigator selects up to two candidates to check.
+2. **Verify the facts.** `fork_history` takes a candidate number. It uses a read-only native fork where possible. Otherwise it builds a redacted snapshot from nearby and recent messages, excluding tool output. The snapshot can request one extra lookup. The investigator can also use `read_history` for context. Missing release notes leave deployment unconfirmed.
+3. **Return the answer.** The inbox checks sensitive data and current permissions. A retry requires a matching policy fingerprint. Original sessions and indexes stay local. The model provider may process selected context. Hub administrators can read stored message bodies.
+
+### How a thread continues
+
+![Alice asks for a build number. The sender supplies it from the current task and Alice’s agent checks release notes.](docs/dialogue.en.svg)
+
+**The initiating agent handles clarification.** On `needs_context` it can call `continue_contact` with a build number it may share from the current task. The background service does not supply missing information if the task has ended or permission is absent. Ordinary messages, manual replies and automatic receipts cannot trigger follow-ups.
+
+**Follow-ups can reuse evidence.** If records conflict, the sender can ask again in the same thread. The recipient matches the contact, channel and thread, then checks access again. A topic change or missing evidence triggers a fresh investigation. A thread allows up to three questions within five minutes of the first. Forks expire when that window closes, after the third round or when permissions change.
 
 ### Supported agents
 
-| History source | Skill host | How follow-up questions run |
-| --- | --- | --- |
-| Codex | Yes | The Codex investigator tries an ephemeral fork first, then a snapshot if available |
-| Claude Code | Yes | Temporary snapshot |
-| Antigravity | Yes | Temporary snapshot |
-| WorkBuddy | Yes | Temporary snapshot |
-| DeepSeek Harness (DSH) | History only | Temporary snapshot |
-| Orca | History only | Temporary snapshot |
+The host, investigator and history source can differ. For example, you can ask from Antigravity while Alice’s computer uses Codex to check a Claude Code session. A receiving device needs one investigator that passes setup checks.
 
-One working investigator per device is enough. Codex and Claude Code are supported. Setup probes ACP capabilities for Antigravity and WorkBuddy. This release does not fork via ACP. Snapshots contain a limited set of redacted user and assistant messages near the match and at the end of the conversation. They exclude tool output and can request one extra lookup in the same session. An investigation can follow up on two candidates.
+| Product | Skill host argument | Investigator | How its history is checked |
+| --- | --- | --- | --- |
+| Codex | codex | Yes | The Codex engine can call `thread/search` and `thread/fork` through `app-server` or use a snapshot |
+| Claude Code | claude | Yes | Redacted snapshot |
+| Antigravity | agy | No | Redacted snapshot |
+| WorkBuddy | workbuddy | No | Redacted snapshot |
+| DeepSeek Harness | — | No | Redacted snapshot |
+| Orca | — | No | Redacted snapshot |
 
 ## Join an existing Hub
 
 Get [uv](https://docs.astral.sh/uv/), Python 3.14, the Hub URL and a channel code. Extract `MyPeople-Skill.zip` and enter the `mypeople` directory containing `SKILL.md`. From a source checkout, use `.agents/skills/mypeople`.
 
-> **Choose what to share before installing.** Automatic replies default to paired contacts and members of current and future channels. Omitting `--project` makes all readable history across six sources eligible, including private conversations. Start with one existing absolute project directory. Repeat the flag for additional projects.
+> **Choose what to share before installing.** Automatic replies default to paired contacts and members of current and future channels. Omitting `--project` makes all readable history across supported sources eligible, including private conversations. Start with one existing absolute project directory. Repeat the flag for additional projects.
 
-1. Replace the URL and project path. Choose your host from `codex`, `claude`, `agy` and `workbuddy`.
+1. Replace the URL and project path. Use your host argument from the [compatibility table](#supported-agents).
 
    ```sh
    uv run --no-project --python 3.14 scripts/join.py codex \
@@ -141,7 +153,7 @@ From a checkout with dependencies installed, select one or more sources explicit
 .venv/bin/mypeople --sources codex,agy read SESSION_ID --start 1
 ```
 
-Use `--sources all` for all six sources. The default index lives at `~/.mypeople/index.sqlite`. Narrowing the sources for a query does not erase previously indexed data.
+Use `--sources all` for all supported sources. The default index lives at `~/.mypeople/index.sqlite`. Narrowing the sources for a query does not erase previously indexed data.
 
 ## Data and development
 

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="629" viewBox="0 0 1000 629" role="img" aria-labelledby="title">
+<title id="title">How the investigator finds evidence</title>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="629" rx="18" fill="#f6f9fd" stroke="none"/>
+<rect x="0" y="0" width="1000" height="77" rx="18" fill="#122641" stroke="none"/>
+<rect x="0" y="42" width="1000" height="35" rx="0" fill="#122641" stroke="none"/>
+<text x="33" y="49" text-anchor="start" font-size="24" font-weight="700" fill="#73e2c5">02</text>
+<path d="M85 23v31" fill="none" stroke="#48607b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="109" y="49" text-anchor="start" font-size="26" font-weight="650" fill="#ffffff">How the investigator finds evidence</text>
+<rect x="872" y="35" width="25" height="6" rx="3" fill="#425875" stroke="none"/>
+<rect x="905" y="35" width="25" height="6" rx="3" fill="#73e2c5" stroke="none"/>
+<rect x="938" y="35" width="25" height="6" rx="3" fill="#425875" stroke="none"/>
+<rect x="51" y="103" width="242" height="65" rx="12" fill="#ffffff" stroke="#cfdae6"/>
+<text x="172" y="143" text-anchor="middle" font-size="21" font-weight="650" fill="#162e49">Investigator</text>
+<path d="M293 135L572 135" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M562 129L572 135L562 141" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="359" y="117" width="145" height="36" rx="8" fill="#e9efff" stroke="none"/>
+<text x="432" y="141" text-anchor="middle" font-size="18" font-weight="650" fill="#2855ce">MCP · stdio</text>
+<rect x="578" y="103" width="371" height="65" rx="12" fill="#ffffff" stroke="#cfdae6"/>
+<text x="763" y="130" text-anchor="middle" font-size="19" font-weight="650" fill="#162e49">History tools</text>
+<text x="763" y="153" text-anchor="middle" font-size="16" font-weight="500" fill="#455e78">search_history · fork_history · read_history</text>
+<path d="M763 169v14H246v13" fill="none" stroke="#2855ce" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M240 191l6 7 6-7" fill="none" stroke="#2855ce" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="51" y="208" width="898" height="93" rx="12" fill="#122641" stroke="none"/>
+<g transform="translate(77.1 235.1) scale(1.05)">
+<path d="M18 2L32 7v8q0 12-14 19Q4 27 4 15V7zM11 17l5 5 9-10" fill="none" stroke="#78e5c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="135" y="247" text-anchor="start" font-size="21" font-weight="650" fill="#ffffff">Scope the search</text>
+<text x="135" y="276" text-anchor="start" font-size="17" font-weight="500" fill="#d5e5f8">Allowed sources and projects</text>
+<path d="M406 254L470 254" fill="none" stroke="#82a4c8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M460 248L470 254L460 260" fill="none" stroke="#82a4c8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<g transform="translate(501.08 237.08) scale(0.94)">
+<path d="M3 15a12 12 0 1 0 24 0a12 12 0 1 0-24 0M24 24l9 9" fill="none" stroke="#78e5c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="557" y="247" text-anchor="start" font-size="21" font-weight="650" fill="#ffffff">Search read-only history</text>
+<text x="557" y="276" text-anchor="start" font-size="17" font-weight="500" fill="#d5e5f8">Files, databases and native search APIs</text>
+<path d="M256 302L256 340" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M262 330L256 340L250 330" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="30" y="352" width="453" height="151" rx="14" fill="#e1f6ef" stroke="none"/>
+<g transform="translate(57.519999999999996 374.52) scale(0.86)">
+<path d="M9 9v18M9 22c0-8 18-2 18-13M5 6a4 4 0 1 0 8 0a4 4 0 1 0-8 0M23 6a4 4 0 1 0 8 0a4 4 0 1 0-8 0M5 30a4 4 0 1 0 8 0a4 4 0 1 0-8 0" fill="none" stroke="#00776c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="106" y="398" text-anchor="start" font-size="21" font-weight="650" fill="#00776c">Ephemeral fork</text>
+<text x="55" y="441" text-anchor="start" font-size="18" font-weight="500" fill="#162e49">Fork via the native API. Keep the original intact.</text>
+<text x="55" y="473" text-anchor="start" font-size="18" font-weight="500" fill="#162e49">Follow up directly on the same topic.</text>
+<path d="M256 503v24H500" fill="none" stroke="#00776c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M743 302L743 340" fill="none" stroke="#7542b9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M749 330L743 340L737 330" fill="none" stroke="#7542b9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="517" y="352" width="453" height="151" rx="14" fill="#f1ebff" stroke="none"/>
+<g transform="translate(544.52 374.52) scale(0.86)">
+<path d="M10 2h21v25H10zM5 9v24h20M15 10h11m-11 6h9" fill="none" stroke="#7542b9" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+</g>
+<text x="593" y="398" text-anchor="start" font-size="21" font-weight="650" fill="#7542b9">Redacted snapshot</text>
+<text x="542" y="441" text-anchor="start" font-size="18" font-weight="500" fill="#162e49">Read selected messages without tool output.</text>
+<text x="542" y="473" text-anchor="start" font-size="18" font-weight="500" fill="#162e49">Request one more lookup in that session.</text>
+<path d="M743 503v24H500" fill="none" stroke="#7542b9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 527L500 547" fill="none" stroke="#162e49" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M506 537L500 547L494 537" fill="none" stroke="#162e49" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="500" y="579" text-anchor="middle" font-size="21" font-weight="650" fill="#162e49">Screen the answer for sensitive data and send it via the Hub</text>
+<text x="500" y="608" text-anchor="middle" font-size="17" font-weight="500" fill="#455e78">The Hub receives neither original sessions nor the local index.</text>
+</svg>

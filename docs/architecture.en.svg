@@ -1,54 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="462" viewBox="0 0 960 462" role="img" aria-labelledby="title">
-<title id="title">From your conversation to the recipient’s device</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="760" viewBox="0 0 1000 760" role="img" aria-labelledby="title">
+<title id="title">Who decides, runs tools and stays online</title>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei",sans-serif}</style>
-<rect x="0" y="0" width="960" height="462" rx="22" fill="#f4f7fb" stroke="none"/>
-<rect x="26" y="24" width="236" height="158" rx="16" fill="#fff" stroke="#d4dee8"/>
-<rect x="120" y="42" width="48" height="48" rx="13" fill="#eaf0ff" stroke="none"/>
-<g transform="translate(128,50)">
-<path d="M2 4h28v19H15l-8 6v-6H2z M9 11h14m-14 5h9" stroke="#305ed3" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="0" y="0" width="1000" height="760" rx="18" fill="#f6f9fd" stroke="none"/>
+<rect x="0" y="0" width="1000" height="77" rx="18" fill="#122641" stroke="none"/>
+<rect x="0" y="42" width="1000" height="35" rx="0" fill="#122641" stroke="none"/>
+<text x="33" y="49" text-anchor="start" font-size="24" font-weight="700" fill="#73e2c5">01</text>
+<path d="M85 23v31" fill="none" stroke="#48607b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="109" y="49" text-anchor="start" font-size="26" font-weight="650" fill="#ffffff">Who decides, runs tools and stays online</text>
+<rect x="872" y="35" width="25" height="6" rx="3" fill="#73e2c5" stroke="none"/>
+<rect x="905" y="35" width="25" height="6" rx="3" fill="#425875" stroke="none"/>
+<rect x="938" y="35" width="25" height="6" rx="3" fill="#425875" stroke="none"/>
+<rect x="29" y="97" width="942" height="60" rx="11" fill="#f1ebff" stroke="none"/>
+<text x="50" y="134" text-anchor="start" font-size="18" font-weight="650" fill="#7542b9">Guide</text>
+<text x="144" y="134" text-anchor="start" font-size="18" font-weight="500" fill="#162e49">Skill guides the agent. Setup connects the tools.</text>
+<path d="M640 110v34" fill="none" stroke="#c8b8e5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="806" y="134" text-anchor="middle" font-size="18" font-weight="650" fill="#7542b9">ACP · setup probe only</text>
+<text x="363" y="195" text-anchor="middle" font-size="19" font-weight="650" fill="#2855ce">Sender device</text>
+<rect x="168" y="212" width="390" height="91" rx="11" fill="#e9efff" stroke="none"/>
+<text x="363" y="248" text-anchor="middle" font-size="21" font-weight="650" fill="#2855ce">Agent in your current chat</text>
+<text x="363" y="279" text-anchor="middle" font-size="16.5" font-weight="500" fill="#455e78">Choose a recipient, context and follow-ups</text>
+<rect x="168" y="347" width="390" height="91" rx="11" fill="#ffffff" stroke="#cfdeeb"/>
+<text x="363" y="383" text-anchor="middle" font-size="21" font-weight="650" fill="#162e49">MyPeopleLink</text>
+<text x="363" y="414" text-anchor="middle" font-size="16.5" font-weight="500" fill="#455e78">ask_contact · wait_reply · continue_contact</text>
+<rect x="168" y="464" width="390" height="91" rx="11" fill="#ffffff" stroke="#cfdeeb"/>
+<text x="363" y="500" text-anchor="middle" font-size="21" font-weight="650" fill="#162e49">On-demand connection</text>
+<text x="363" y="531" text-anchor="middle" font-size="16.5" font-weight="500" fill="#455e78">Send a question and watch for a reply</text>
+<path d="M285 308L285 340" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M291 330L285 340L279 330" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="379" y="331" text-anchor="middle" font-size="16" font-weight="650" fill="#2855ce">MCP · stdio</text>
+<text x="775" y="195" text-anchor="middle" font-size="19" font-weight="650" fill="#00776c">Recipient device</text>
+<rect x="580" y="212" width="390" height="91" rx="11" fill="#e1f6ef" stroke="none"/>
+<text x="775" y="248" text-anchor="middle" font-size="21" font-weight="650" fill="#00776c">Isolated investigator</text>
+<text x="775" y="279" text-anchor="middle" font-size="16.5" font-weight="500" fill="#455e78">Pick queries, weigh evidence, ask for context</text>
+<rect x="580" y="347" width="390" height="91" rx="11" fill="#ffffff" stroke="#cfdeeb"/>
+<text x="775" y="383" text-anchor="middle" font-size="21" font-weight="650" fill="#162e49">Read-only history tools</text>
+<text x="775" y="414" text-anchor="middle" font-size="16.5" font-weight="500" fill="#455e78">search_history · fork_history · read_history</text>
+<rect x="580" y="464" width="390" height="91" rx="11" fill="#ffffff" stroke="#cfdeeb"/>
+<text x="775" y="500" text-anchor="middle" font-size="21" font-weight="650" fill="#162e49">Inbox daemon</text>
+<text x="775" y="531" text-anchor="middle" font-size="16.5" font-weight="500" fill="#455e78">Acknowledge, authorize, run checks, reply</text>
+<path d="M697 308L697 340" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M703 330L697 340L691 330" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="791" y="331" text-anchor="middle" font-size="16" font-weight="650" fill="#00776c">MCP · stdio</text>
+<text x="81" y="251" text-anchor="middle" font-size="20" font-weight="650" fill="#162e49">Agent</text>
+<text x="81" y="277" text-anchor="middle" font-size="17" font-weight="500" fill="#455e78">Decisions</text>
+<text x="81" y="386" text-anchor="middle" font-size="20" font-weight="650" fill="#162e49">Tools</text>
+<text x="81" y="412" text-anchor="middle" font-size="17" font-weight="500" fill="#455e78">Actions</text>
+<text x="81" y="502" text-anchor="middle" font-size="20" font-weight="650" fill="#162e49">Transport</text>
+<text x="81" y="528" text-anchor="middle" font-size="17" font-weight="500" fill="#455e78">Delivery</text>
+<path d="M363 438L363 458" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M369 448L363 458L357 448" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M970 508h15V259h-8" fill="none" stroke="#00776c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M982 254l-6 5 6 5" fill="none" stroke="#00776c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M353 560L353 606" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M359 596L353 606L347 596" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M373 606L373 560" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M367 570L373 560L379 570" fill="none" stroke="#2855ce" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="397" y="589" text-anchor="start" font-size="16" font-weight="650" fill="#2855ce">WSS</text>
+<path d="M765 560L765 606" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M771 596L765 606L759 596" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M785 606L785 560" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M779 570L785 560L791 570" fill="none" stroke="#00776c" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="809" y="589" text-anchor="start" font-size="16" font-weight="650" fill="#00776c">WSS</text>
+<rect x="168" y="613" width="802" height="83" rx="12" fill="#122641" stroke="none"/>
+<g transform="translate(193.8 637.8) scale(0.9)">
+<path d="M2 3h32v12H2zM2 21h32v12H2z M8 9h2m-2 18h2M18 9h9m-9 18h9" fill="none" stroke="#83e3d3" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
 </g>
-<text x="144" y="122" text-anchor="middle" font-size="23" font-weight="650" fill="#142942">Your agent</text>
-<text x="144" y="151" text-anchor="middle" font-size="17" font-weight="400" fill="#455971">Skill + MyPeopleLink</text>
-<rect x="362" y="24" width="236" height="158" rx="16" fill="#142942" stroke="none"/>
-<rect x="456" y="42" width="48" height="48" rx="13" fill="#2a425d" stroke="none"/>
-<g transform="translate(464,50)">
-<path d="M2 3h28v10H2z M2 19h28v10H2z M8 8h2m-2 16h2" stroke="#fff" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-</g>
-<text x="480" y="122" text-anchor="middle" font-size="23" font-weight="650" fill="#fff">Your Hub</text>
-<text x="480" y="151" text-anchor="middle" font-size="17" font-weight="400" fill="#d2e1f5">Identity and routing</text>
-<rect x="698" y="24" width="236" height="158" rx="16" fill="#fff" stroke="#d4dee8"/>
-<rect x="792" y="42" width="48" height="48" rx="13" fill="#e0f6ee" stroke="none"/>
-<g transform="translate(800,50)">
-<path d="M1 4h30v20H1z M10 29h12M16 24v5M10 14l4 4 8-8" stroke="#007967" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-</g>
-<text x="816" y="122" text-anchor="middle" font-size="23" font-weight="650" fill="#142942">Their agent</text>
-<text x="816" y="151" text-anchor="middle" font-size="17" font-weight="400" fill="#455971">Receive, verify, reply</text>
-<text x="312" y="67" text-anchor="middle" font-size="16" font-weight="600" fill="#305ed3">Ask</text>
-<path d="M276 82h72m-7-6 7 6-7 6" stroke="#305ed3" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M348 120h-72m7-6-7 6 7 6" stroke="#007967" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="312" y="147" text-anchor="middle" font-size="16" font-weight="600" fill="#007967">Reply</text>
-<text x="648" y="67" text-anchor="middle" font-size="16" font-weight="600" fill="#305ed3">Ask</text>
-<path d="M612 82h72m-7-6 7 6-7 6" stroke="#305ed3" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M684 120h-72m7-6-7 6 7 6" stroke="#007967" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="648" y="147" text-anchor="middle" font-size="16" font-weight="600" fill="#007967">Reply</text>
-<path d="M816 182v29" stroke="#007967" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<rect x="26" y="211" width="908" height="226" rx="16" fill="#fff" stroke="#d4dee8"/>
-<path d="M816 207l5 5-5 5-5-5z" stroke="#007967" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="52" y="249" text-anchor="start" font-size="21" font-weight="650" fill="#142942">How their agent checks the facts</text>
-<text x="908" y="248" text-anchor="end" font-size="16" font-weight="550" fill="#007967">Project access checked each turn</text>
-<path d="M52 268H908" stroke="#d4dee8" stroke-width="1" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<rect x="52" y="293" width="112" height="38" rx="10" fill="#eaf0ff" stroke="none"/>
-<text x="108" y="318" text-anchor="middle" font-size="17" font-weight="600" fill="#305ed3">First ask</text>
-<text x="188" y="308" text-anchor="start" font-size="19" font-weight="600" fill="#142942">Search authorized sessions</text>
-<text x="188" y="334" text-anchor="start" font-size="16" font-weight="400" fill="#465b72">Check a temporary fork or a redacted snapshot</text>
-<path d="M620 312h23q10 0 10 10v19q0 10 10 10h27" stroke="#8296ad" stroke-width="1.8" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<rect x="52" y="371" width="112" height="38" rx="10" fill="#e0f6ee" stroke="none"/>
-<text x="108" y="396" text-anchor="middle" font-size="17" font-weight="600" fill="#007967">Follow-up</text>
-<text x="188" y="386" text-anchor="start" font-size="19" font-weight="600" fill="#142942">Reuse the Codex fork when available</text>
-<text x="188" y="412" text-anchor="start" font-size="16" font-weight="400" fill="#465b72">Search again if the topic changes or evidence is missing</text>
-<path d="M620 390h23q10 0 10 -10v-19q0 -10 10 -10h27" stroke="#8296ad" stroke-width="1.8" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M684 345l7 6-7 6" stroke="#8296ad" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
-<rect x="704" y="299" width="204" height="104" rx="14" fill="#eef8f6" stroke="none"/>
-<text x="806" y="342" text-anchor="middle" font-size="19" font-weight="650" fill="#007967">Check the reply</text>
-<text x="806" y="371" text-anchor="middle" font-size="16" font-weight="400" fill="#142942">Screen sensitive data</text>
+<text x="252" y="662" text-anchor="start" font-size="22" font-weight="650" fill="#ffffff">Self-hosted Hub</text>
+<text x="941" y="661" text-anchor="end" font-size="18" font-weight="500" fill="#d7e7fa">Identity &amp; channels   /   Message relay   /   SQLite</text>
+<text x="565" y="735" text-anchor="middle" font-size="17" font-weight="500" fill="#455e78">On reconnect the inbox catches up from its cursor and acknowledges saved messages.</text>
 </svg>
