@@ -12,6 +12,7 @@ from pathlib import Path
 import tomlkit
 
 HOSTS = {
+    "dsh": (".dsh/skills", ".mypeople/dsh.json"),
     "codex": (".codex/skills", ".codex/config.toml"),
     "agy": (".gemini/config/skills", ".gemini/config/mcp_config.json"),
     "claude": (".claude/skills", ".claude.json"),

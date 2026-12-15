@@ -26,13 +26,13 @@
 
 - **本机调用走 MCP。** 宿主 Agent 通过标准输入输出调用 MyPeopleLink。它用 contacts 查联系人，用 `ask_contact` 发问，用 `wait_reply` 等待。接收方调查 Agent 只能调用专用历史工具，无权直接发消息。
 - **跨设备通信走 Hub。** 频道用于发现成员，提问只发给选中的联系人。注册和查询走 HTTP API。发起端按需打开 WebSocket 发送问题、订阅进度。接收端登录后保持长连接，断线重连时按游标补收，先写入本机收件箱再确认。在线只表示收信服务已连接。
-- **ACP 用于安装探测。** 安装器向支持探测的 CLI 发送 initialize，查看会话能力。当前版本的搜索、分支和消息传递都不依赖 ACP。
+- **ACP 用于能力探测和会话操作。** Antigravity CLI 通过 ACP 分叉，WorkBuddy 桌面端通过 ACP 代答，分叉则使用内置 CLI。
 
 ### 对方的 Agent 如何找到依据
 
 ![调查 Agent 在授权来源中检索，选择原生分支或脱敏快照核验，再由本机服务检查答复。](docs/evidence.zh.svg)
 
-1. **找会话。** 调查 Agent 从问题里提取项目、时间、现象或版本等线索，通过 `search_history` 查询。各来源适配器读取会话文件和数据库，建立可搜索的本地索引。有原生搜索能力时，还会合并原生命中。调查 Agent 从候选中最多选两个核验。
+1. **找会话。** 调查 Agent 通过 `search_history` 查询授权来源。优先采用各来源可核验的命中，未命中或接口不可用时再查本地索引。最多选两个候选核验。
 2. **核对证据。** `fork_history` 接受候选编号。可用时，在原生临时分支内只读提问。否则用命中附近和最近的脱敏消息构建快照，排除工具输出。快照可以请求一次补查，调查 Agent 也能用 `read_history` 定位上下文。查不到发布记录时，只能说明无法确认发布。
 3. **发回答复。** 收信进程检查敏感信息和最新权限。重试时，生成答复时的授权指纹必须与当前策略一致。原会话和索引留在本机，配置的模型服务可能处理所选上下文，Hub 管理员能读取消息正文。
 
@@ -46,16 +46,34 @@
 
 ### 支持的 Agent
 
-宿主、调查引擎和历史来源可以来自不同产品。例如你在 Antigravity 中提问，Alice 的电脑可以用 Codex 核对 Claude Code 留下的记录。每台接收设备只需一个通过自检的调查引擎。
+每台接收设备只需一个通过自检的代答引擎。✓ 表示支持，`→` 表示优先使用前者，不可用时尝试后者。
 
-| 产品 | Skill 宿主参数 | 可作调查引擎 | 读取该来源的历史 |
-| --- | --- | --- | --- |
-| Codex | codex | 是 | Codex 引擎可通过 `app-server` 调用 `thread/search` 和 thread/fork，也可使用快照 |
-| Claude Code | claude | 是 | 脱敏快照 |
-| Antigravity | agy | 否 | 脱敏快照 |
-| WorkBuddy | workbuddy | 否 | 脱敏快照 |
-| DeepSeek Harness | — | 否 | 脱敏快照 |
-| Orca | — | 否 | 脱敏快照 |
+| Agent | 发问 | 后台代答 | 跨产品检索 | 会话搜索 | 上下文继承 | 多轮追问 |
+| --- | :---: | --- | :---: | --- | --- | :---: |
+| Codex | ✓ | Codex CLI | ✓ | 原生搜索 → 本地索引 | 原生 Fork → 快照 | ✓ |
+| Claude Code | ✓ | Claude Code CLI | ✓ | Orca 全文搜索 → 本地索引 | CLI Fork¹ → 快照 | ✓ |
+| Antigravity | ✓ | agy CLI | ✓ | 原生全文索引 → 本地索引 | CLI 会话 ACP Fork → 快照 | ✓ |
+| WorkBuddy | ✓ | 桌面 ACP / CodeBuddy CLI | ✓ | 桌面标题 → 本地索引 | 桌面内置 CLI Fork → 快照 | ✓ |
+| DeepSeek Harness | ✓ | dsh headless | ✓ | 原生全文索引² → 本地索引 | 脱敏会话导入² → 快照 | ✓ |
+| Orca | ✓ | 指定 Agent | ✓ | Orca 全文搜索 → 本地索引 | 委托底层 Agent → 快照 | ✓ |
+
+**搜索和追问分别选择方案。** Codex 通过 `thread/search` 搜索。跨来源查询启用 Orca 时，还可用 `orca search` 定位其他已授权来源的会话。WorkBuddy 的标题查询不支持正文全文检索。只有代答引擎与历史所属 Agent 一致且能验证原会话时才尝试原生分叉。跨产品核验用快照，不自动切换模型账号。
+
+**多轮追问**在同一消息线程内进行，首问起 5 分钟内最多 3 轮。使用快照时可以沿用上轮选中的会话重新取证。
+
+**跨 Agent 实测**　Windows 设备向运行 WorkBuddy 5.13.1 的 Mac 提了三个工作问题。Mac 通过只读 MCP 检索 Codex 历史，用快照核验，三次答复均与原记录一致。这里的 Windows 设备只负责提问。
+
+**安装参数**按表中顺序为 `codex`、`claude`、`agy`、`workbuddy`、`dsh`。Orca 需要指定实际使用的 Agent，例如 `orca --via codex`。安装器向本地 Orca 确认该 Agent 已安装，然后配置它的共享 Skill 和工具。DSH 通过 Skill 内的脚本连接 MyPeopleLink，需要允许执行该脚本。其他宿主直接加载 MCP 配置。
+
+**WorkBuddy 桌面端**需要 Node.js 22+。在 macOS 上检测到标准安装后，请保持桌面端运行并登录，无需另登 CodeBuddy CLI。模型可能与当前聊天窗口不同。未检测到 macOS 标准安装或使用其他系统时，使用单独登录的 CodeBuddy CLI。桌面连接失败时不会切换账号。详见[认证和隔离](HUB.md#自动调查)。
+
+**代答自检**通过后会显示 `MyPeople CLI ready`。未通过时只发回执，不会自动改用其他产品。
+
+**Fork 和快照都能追问。** 原生 Fork 在临时分支中保留原会话上下文，可能包含未经脱敏的工具输出。快照只把命中位置附近及最近的脱敏对话交给独立助手，排除工具输出，必要时再补查一次。下一轮可以沿用会话位置重新取证。两种方式都不往原会话写消息。
+
+¹ Claude Code 使用 `--resume` 和 `--fork-session`，模型限流时可能无法完成核验。Codex 可在同一线程短时保留分支。其他适配器每次重新建立临时上下文。
+
+² DSH 可通过 `MYPEOPLE_DSH_INDEX` 指向已有的会话查询 SQLite 库。仅有内存索引时使用本地索引。POSIX 上把选中的脱敏片段导入临时 v4 会话，不复制完整事件流。
 
 ## 加入已有 Hub
 

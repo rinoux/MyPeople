@@ -51,7 +51,7 @@ def install(args):
         if ca:
             params.extend(["--ca", str(ca.absolute())])
         print(
-            "MyPeople 默认向频道成员和配对联系人自动答复，检索本机六种来源。未限定项目时可能涉及私人会话。Codex 临时分支会将所选会话上下文交给模型，可能含未脱敏工具输出。可在本机限定项目或关闭。",
+            "MyPeople 默认向频道成员和配对联系人自动答复，检索本机已适配的历史来源。未限定项目时可能涉及私人会话。Codex 临时分支会将所选会话上下文交给模型，可能含未脱敏工具输出。可在本机限定项目或关闭。",
             flush=True,
         )
         configure(host, params, check=True)
@@ -61,6 +61,8 @@ def install(args):
     if args.action == "update" and not (target / "SKILL.md").is_file():
         raise ValueError("Skill missing. Use install first")
     files = list(FILES)
+    if host == "dsh" and not (SOURCE / "scripts/client").is_dir():
+        files.append("scripts/contact.py")
     if host and (SOURCE / "scripts/client").is_dir():
         files.extend(
             str(p.relative_to(SOURCE).as_posix())
@@ -214,7 +216,8 @@ def main():
         "--skills-dir", type=Path, default=Path.home() / ".codex/skills"
     )
     parser.add_argument("--project", action="append", default=[])
-    parser.add_argument("--host", choices=HOSTS)
+    parser.add_argument("--host", choices=[*HOSTS, "orca"])
+    parser.add_argument("--via", choices=HOSTS)
     parser.add_argument(
         "--code", action="store_true", help="read invite from hidden prompt or stdin"
     )
@@ -223,6 +226,20 @@ def main():
     parser.add_argument("--invite", type=Path)
     parser.add_argument("--ca", type=Path)
     args = parser.parse_args()
+    if args.host == "orca":
+        from .engines import orca_agents
+
+        if not args.via:
+            parser.error("Specify the active Orca agent with --via")
+        try:
+            if args.via not in orca_agents():
+                parser.error("Agent not installed in local Orca")
+        except ValueError as exc:
+            parser.error(str(exc))
+        args.host = args.via
+        print("Orca uses the local host configuration of", args.host, flush=True)
+    elif args.via:
+        parser.error("--via requires --host orca")
     if args.host:
         args.skills_dir = Path.home() / HOSTS[args.host][0]
     try:

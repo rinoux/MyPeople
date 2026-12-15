@@ -118,7 +118,21 @@ Hub 将首问和每轮追问各自的事件保存在 events 表，独立于聊�
 
 ## 自动调查
 
-安装和更新优先探测当前宿主的 CLI，再试其他候选，包括桌面版内置的 Codex。自检用随机样本数验证调查会话、专用 MCP 和无工具快照问答，不读真实历史。安装时检查各来源的本机数据目录，并对可用的 AGY、WorkBuddy 尝试 ACP 初始化，只记录能力名称。支持关闭不保证能清理持久分支，当前不通过 ACP 写入或恢复会话。Codex 使用临时只读会话，忽略用户配置，禁用 Shell、其他应用和联网搜索等工具。Claude Code 使用 bare、无记录、严格 MCP 和空内置工具集，需要 bare 模式可用的认证。未适配工具隔离和临时会话的 CLI 不会被选中。失败时宿主根据安装结果询问一次是否协助安装或登录。
+安装和更新只测试选定宿主的本机 CLI。通过自检后，收信服务用该 CLI 和本机登录态新开调查会话。每台设备使用一份代答配置。自检失败只发回执，不自动切换其他产品。安装器不复制登录凭据，也不保证桌面应用、终端和登录服务看到的账号相同。仅在某个终端设置的环境变量可能不会传给登录服务。自检会核对随机样本数、专用历史 MCP 和快照问答，不读真实会话。ACP 探测只记录能力名称，不恢复会话。
+
+- **Codex** 保留用户模型和 Provider 配置，逐个关闭用户 MCP，并禁用通知、Shell、插件、钩子和网络搜索。仅在调查会话添加专用历史 MCP。自定义 MCP 名称不兼容或与 `history` 冲突时停止。
+- **Claude Code** 使用 `--safe-mode` 复用本机认证，禁用自定义扩展、会话持久化和内置工具，通过本机进程代为调用专用历史 MCP，模型只返回下一步工具参数或答案。需要支持该参数的 CLI。
+
+- **WorkBuddy** 在 macOS 检测到标准安装的桌面端时，使用 [Workbuddian](https://github.com/jiang198012/workbuddian) 的本机账号服务接入方式（需 Node.js 22+）。保持桌面端运行并登录。内置 CLI 通过 ACP 在临时目录中回答，模型从账号目录选择，可能与聊天窗口的自定义模型不同。内置工具和钩子关闭，由 MyPeople 校验并执行只读历史 MCP。该方式依赖桌面端内部接口，升级后请重新自检。桌面端连接失败时不会改用其他账号。未检测到桌面安装或在其他系统上，仍使用单独登录的 `codebuddy`。
+- **Antigravity 和 DSH** 由模型返回下一步要调用的工具和参数，本机校验后通过专用 MCP 执行。agy 沿用用户目录，以计划模式拒绝命令、文件、URL 和 MCP 操作。根据 CLI 返回的唯一新会话 ID 回收，不能确认归属时保留。DSH 使用当前 headless 配置和本地凭据服务，把本次会话指向临时目录，关闭工具插件。两者使用各自 CLI 的默认模型，不能据此推断历史会话当时用的模型。
+- **Orca** 使用 `orca --via agy` 等参数选择当前本机 Agent。安装器通过 `orca agent installed` 核对本机列表，配置实际宿主，不会唤醒或续写已有 Orca 会话。
+- **DSH 提问** 使用 `~/.dsh/skills/mypeople/scripts/contact.py`，从标准输入接收 JSON。例如在该 Skill 目录执行 `echo '{}' | python3 scripts/contact.py contacts`。脚本读取 MyPeople 管理的 `~/.mypeople/dsh.json`，通过已安装的 Python 环境调用 MyPeopleLink，不覆盖用户的 Cordis 配置。
+
+### 原生搜索和上下文继承
+
+搜索与分叉独立选择。Codex 用本机 App Server 查会话。Antigravity 和 DSH 可读取各自的全文索引，WorkBuddy 可查标题。启用 Orca 时，跨来源查询还可使用本机 Orca 全文搜索。未命中或无法核对授权时使用 MyPeople 索引，仍按原有权限过滤。可用 `MYPEOPLE_DSH_INDEX` 指定 DSH 已有的持久化查询库，默认检查 `~/.dsh/session-query.sqlite`。
+
+只有代答引擎与来源一致才会尝试原生分支。Claude 在原项目目录以安全模式分叉，不持久化新会话。Antigravity CLI 用 ACP 创建子会话，限制工具后追问，用完清理子会话。WorkBuddy 桌面端只在临时目录中对会话副本分叉。DSH 在 POSIX 上用脱敏片段构造临时 v4 会话。Orca 需要能核对已授权的底层会话。分支不可用时改走快照。审计中的 `search_routes` 记录命中途径，`branches` 区分 `native`、`seed` 和 `snapshot`。
 
 ### 首问与追问
 

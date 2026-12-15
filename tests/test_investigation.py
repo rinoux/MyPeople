@@ -94,7 +94,7 @@ class InvestigationTest(unittest.TestCase):
                 "私密资料", investigate({}, "进度？", engine=self.engine).text
             )
 
-    def test_choose_fallback(self):
+    def test_failed_probe_does_not_switch_agent(self):
         other = {"kind": "claude", "exe": "claude"}
         with (
             patch("mypeople.runtime.candidates", return_value=[other, self.engine]),
@@ -105,7 +105,7 @@ class InvestigationTest(unittest.TestCase):
             patch("mypeople.runtime.run", side_effect=[ValueError("challenge"), True]),
         ):
             selected, errors = select_engine("claude", {})
-            self.assertEqual(selected, self.engine)
+            self.assertIsNone(selected)
             self.assertEqual(errors, ["claude: challenge"])
 
     def test_no_external_tools(self):
@@ -121,14 +121,14 @@ class InvestigationTest(unittest.TestCase):
             "memories",
         ):
             self.assertEqual(cmd[cmd.index(key) - 1], "--disable")
-        self.assertIn("--ignore-user-config", cmd)
+        self.assertIn("notify=[]", cmd)
         self.assertIn("--ephemeral", cmd)
         claude = command({"kind": "claude", "exe": "claude"}, self.p)
         self.assertEqual(claude[claude.index("--tools") + 1], "")
         self.assertIn("--no-session-persistence", claude)
         self.assertIn("--strict-mcp-config", claude)
         with self.assertRaises(ValueError):
-            command({"kind": "agy", "exe": "agy"}, self.p)
+            command({"kind": "unknown", "exe": "unknown"}, self.p)
 
     def test_independent_sessions_keep_identical_first_hit(self):
         def sessions(_):
@@ -151,7 +151,7 @@ class InvestigationTest(unittest.TestCase):
             self.assertEqual({r["session"] for r in matches}, {1, 2})
 
     def test_no_cli_or_unsupported_engine(self):
-        for options in ([], [{"kind": "agy", "exe": "agy"}]):
+        for options in ([], [{"kind": "unknown", "exe": "unknown"}]):
             with (
                 patch("mypeople.runtime.candidates", return_value=options),
                 patch("mypeople.runtime.run") as run,

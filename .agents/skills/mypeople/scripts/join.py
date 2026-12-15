@@ -11,7 +11,10 @@ from pathlib import Path
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("host", choices=("codex", "claude", "agy", "workbuddy"))
+    parser.add_argument(
+        "host", choices=("codex", "claude", "agy", "workbuddy", "dsh", "orca")
+    )
+    parser.add_argument("--via", choices=("codex", "claude", "agy", "workbuddy", "dsh"))
     parser.add_argument("--project", action="append", default=[])
     parser.add_argument("--url")
     parser.add_argument("--ca", type=Path)
@@ -25,11 +28,15 @@ def main():
     files.update(
         {Path("mypeople") / p.name: p for p in (package / "mypeople").glob("*.py")}
     )
+    for pattern in ("workbuddy.mjs", "workbuddian/*.mjs", "workbuddian/LICENSE"):
+        for file in (package / "mypeople").glob(pattern):
+            files[file.relative_to(package)] = file
     for name in ("SKILL.md", "agents/openai.yaml"):
         files[Path(".agents/skills/mypeople") / name] = root / name
     # Keep the portable installer in the installed Skill as well.
     payload = Path(".agents/skills/mypeople/scripts")
     files[payload / "join.py"] = Path(__file__).resolve()
+    files[payload / "contact.py"] = root / "scripts/contact.py"
     for path, source in list(files.items()):
         if path.parts[0] != ".agents":
             files[payload / "client" / path] = source
@@ -60,6 +67,8 @@ def main():
         else ".venv/bin/mypeople-skill"
     )
     command = [str(tool), "install", "--host", args.host]
+    if args.via:
+        command.extend(["--via", args.via])
     if args.url:
         command.extend(["--url", args.url])
     for flag, path in [("--ca", args.ca), ("--invite", args.invite)]:

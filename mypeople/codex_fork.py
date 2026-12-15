@@ -6,11 +6,9 @@ import queue
 import subprocess
 import threading
 import time
-import tomllib
-from pathlib import Path
 from urllib.request import getproxies
 
-from .runtime import DISABLED
+from .engines import DISABLED, codex_restrictions
 
 
 class Codex:
@@ -21,25 +19,13 @@ class Codex:
         for feature in DISABLED:
             cmd += ["--disable", feature]
         settings = [
-            'web_search="disabled"',
-            "notify=[]",
-            "project_doc_max_bytes=0",
+            *codex_restrictions(),
             'sandbox_mode="read-only"',
             'approval_policy="never"',
-            'model_reasoning_effort="low"',
         ]
-        cfg = Path.home() / ".codex/config.toml"
-        if cfg.exists():
-            for name in tomllib.loads(cfg.read_text(encoding="utf-8-sig")).get(
-                "mcp_servers", {}
-            ):
-                if not name.replace("-", "").replace("_", "").isalnum():
-                    raise ValueError("unsupported MCP name")
-                settings.append("mcp_servers." + name + ".enabled=false")
         for setting in settings:
             cmd += ["-c", setting]
         env = dict(os.environ)
-        env.pop("CODEX_HOME", None)
         for scheme, url in getproxies().items():
             if scheme in ("http", "https"):
                 env.setdefault(scheme.upper() + "_PROXY", url)

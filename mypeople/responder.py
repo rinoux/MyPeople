@@ -149,7 +149,14 @@ def process(client, db, config):
                 audit["failure"] = (
                     str(exc)
                     if type(exc) is ValueError
-                    and str(exc) in {"no_search", "cli_failed", "isolation"}
+                    and str(exc)
+                    in {
+                        "no_search",
+                        "cli_failed",
+                        "isolation",
+                        "authentication",
+                        "rate_limit",
+                    }
                     else type(exc).__name__
                 )
                 write(file.with_suffix(".last.json"), json.dumps(audit).encode())

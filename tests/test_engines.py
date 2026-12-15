@@ -1,0 +1,293 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mypeople.engines import orca_agents
+from mypeople.runtime import agy_output, command, execute, run, select_engine
+
+
+class EngineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def test_orca_uses_local_installed_providers_only(self):
+        agents = [
+            {"id": "dsh"},
+            {"id": "unknown"},
+            {"id": "antigravity", "default": True},
+        ]
+        with (
+            patch("mypeople.engines.launcher", return_value=["orca"]),
+            patch(
+                "subprocess.check_output",
+                return_value=json.dumps({"result": {"agents": agents}}),
+            ) as check,
+        ):
+            self.assertEqual(orca_agents(), ["agy", "dsh"])
+            self.assertIn("local", check.call_args.args[0])
+
+    def test_orca_install_uses_requested_host(self):
+        from mypeople.skill import main
+
+        with (
+            patch.object(
+                sys, "argv", ["setup", "install", "--host", "orca", "--via", "dsh"]
+            ),
+            patch("mypeople.engines.orca_agents", return_value=["dsh"]),
+            patch("mypeople.skill.install", return_value=("a", "ok")) as install,
+        ):
+            main()
+            self.assertEqual(install.call_args.args[0].host, "dsh")
+
+    def test_workbuddy_desktop_prefers_signed_in_app(self):
+        from mypeople.engines import BUNDLED, AgentRuntime, launcher
+
+        with (
+            patch("sys.platform", "darwin"),
+            patch("pathlib.Path.is_file", return_value=True),
+            patch("shutil.which", side_effect=lambda exe: "/bin/" + exe),
+        ):
+            exe, script = launcher("workbuddy")
+        self.assertEqual([exe, script], ["/bin/node", BUNDLED["workbuddy"]])
+        engine = {"kind": "workbuddy", "exe": exe, "prefix": [script]}
+        self.assertTrue(AgentRuntime.select(engine).broker)
+        cmd = command(engine, self.root, snapshot=True)
+        self.assertEqual(Path(cmd[1]).name, "workbuddy.mjs")
+        self.assertEqual(cmd[2:], [script])
+        self.assertTrue(Path(cmd[1]).is_file())
+
+    def test_workbuddy_desktop_failure_does_not_use_standalone_account(self):
+        from mypeople.engines import BUNDLED
+
+        engine = {"kind": "workbuddy", "exe": "node", "prefix": [BUNDLED["workbuddy"]]}
+        with (
+            patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 1, b"", b"WorkBuddy desktop unavailable"
+                ),
+            ) as process,
+            self.assertRaisesRegex(ValueError, "desktop_unavailable"),
+        ):
+            execute(engine, self.root, "probe", 5, snapshot=True)
+        process.assert_called_once()
+        self.assertEqual(process.call_args.kwargs["env"]["MYPEOPLE_WORKER_MS"], "4000")
+
+    def test_workbuddy_rejects_unverified_answer(self):
+        from mypeople.engines import BUNDLED
+
+        engine = {"kind": "workbuddy", "exe": "node", "prefix": [BUNDLED["workbuddy"]]}
+        with (
+            patch("mypeople.runtime.execute", return_value="guess"),
+            self.assertRaisesRegex(ValueError, "no_search"),
+        ):
+            run(engine, {"sources": ["workbuddy"]}, "验收结果？")
+
+    def test_workbuddy(self):
+        engine = {"kind": "workbuddy", "exe": "node", "prefix": ["wb.mjs"]}
+        for snapshot in (False, True):
+            cmd = command(engine, self.root, snapshot=snapshot)
+            self.assertEqual(cmd[:2], ["node", "wb.mjs"])
+            self.assertIn("--strict-mcp-config", cmd)
+            self.assertIn("--no-session-persistence", cmd)
+            self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+            self.assertTrue(
+                json.loads(cmd[cmd.index("--settings") + 1])["disableAllHooks"]
+            )
+            self.assertEqual(
+                "history"
+                in json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"],
+                not snapshot,
+            )
+        with (
+            patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, b"Authentication required. Please use /login"
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "authentication"),
+        ):
+            execute(engine, self.root, "question", 5)
+
+    def test_dsh_disables_unknown_tools_and_rejects_unknown_layout(self):
+        engine = {"kind": "dsh", "exe": "dsh"}
+        tree = (
+            b"- id: credentials\n- id: session-persistence-jsonl\n- id: session-query-sqlite\n"
+            b"- id: headless-runner\n- id: tool-bash\n- id: tool-fs\n- id: new-plugin\n"
+        )
+        with patch(
+            "subprocess.check_output", side_effect=[tree, b"unrecognized"]
+        ) as check:
+            cmd = command(engine, self.root, snapshot=True)
+            self.assertNotIn("env", check.call_args.kwargs)
+            self.assertIn("read-only", cmd)
+            disabled = json.loads((self.root / "isolate.yml").read_text())
+            rows = {i["id"]: i for i in disabled}
+            self.assertFalse(rows["credentials"]["disabled"])
+            self.assertEqual(
+                rows["session-persistence-jsonl"]["config"]["root"],
+                str(self.root / "sessions"),
+            )
+            self.assertEqual(
+                {i["id"] for i in disabled if i.get("disabled")},
+                {"tool-bash", "tool-fs", "new-plugin"},
+            )
+            with self.assertRaisesRegex(ValueError, "isolation"):
+                command(engine, self.root)
+
+    def test_agy_stream(self):
+        event = {"event": "result", "result": {"response": "ok", "status": "SUCCESS"}}
+        with patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, json.dumps(event).encode()),
+        ) as proc:
+            self.assertEqual(
+                execute(
+                    {"kind": "agy", "exe": "agy"},
+                    self.root,
+                    "question",
+                    5,
+                    snapshot=True,
+                ),
+                "ok",
+            )
+            cmd = proc.call_args.args[0]
+            self.assertEqual(
+                json.loads(proc.call_args.kwargs["input"])["message"]["content"],
+                "question",
+            )
+            self.assertEqual(
+                proc.call_args.kwargs["env"].get("HOME"), os.getenv("HOME")
+            )
+            self.assertNotIn("question", cmd)
+            deny = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"]
+            self.assertTrue(
+                {"command(*)", "mcp(*)", "read_file(*)", "write_file(*)"} <= set(deny)
+            )
+
+    def test_probe_new_engines_only_after_challenge(self):
+        for kind in ("agy", "workbuddy", "dsh"):
+            engine = {"kind": kind, "exe": kind}
+            with (
+                patch("mypeople.runtime.candidates", return_value=[engine]),
+                patch("subprocess.check_output", return_value=b"1.5.22"),
+                patch(
+                    "mypeople.runtime.run", side_effect=[ValueError("challenge"), True]
+                ),
+            ):
+                self.assertIsNone(select_engine(kind, {})[0])
+                self.assertEqual(select_engine(kind, {})[0], engine)
+
+    def test_broker_rejects_non_history_tools(self):
+        import asyncio
+
+        from mypeople.broker import investigate
+
+        (self.root / "scope.json").write_text('{"probe":true}')
+        with patch(
+            "mypeople.runtime.execute", return_value='{"tool":"send","args":{}}'
+        ) as call:
+            with self.assertRaisesRegex(ValueError, "isolation"):
+                asyncio.run(
+                    investigate(
+                        {"kind": "dsh"},
+                        self.root,
+                        "probe",
+                        10,
+                        sys.executable,
+                        ["-I", "-m", "mypeople.history_agent", str(self.root)],
+                    )
+                )
+            call.assert_called_once()
+
+    def test_real_mcp_search_and_snapshot_for_broker(self):
+        cli = self.root / "agy"
+        cli.write_text(
+            """#!"""
+            + sys.executable
+            + """
+import sys,json,re
+prompt=json.load(sys.stdin)['message']['content']
+number=re.search(r'(?<![0-9])[0-9]{6}(?![0-9])',prompt)
+if '"steps":' in prompt:
+    answer=json.dumps({"answer":number[0]} if number else {"tool":"search_history","args":{"query":"probe"}})
+else:
+    answer=number[0]
+print(json.dumps({"event":"result","result":{"response":answer,"status":"SUCCESS"}}))
+"""
+        )
+        cli.chmod(0o700)
+        if os.name == "nt":
+            self.skipTest("POSIX test launcher")
+        self.assertTrue(run({"kind": "agy", "exe": str(cli)}, {}))
+
+    def test_cleanup_only_own_new_session(self):
+        sid = "cafe1234-1234-1234-1234-123412341234"
+        event = json.dumps({"event": "init", "conversation_id": sid}).encode()
+        with (
+            patch("mypeople.runtime.agy_sessions", return_value={sid}),
+            patch("subprocess.run") as proc,
+        ):
+            for output, old in [
+                (event, {sid}),
+                (b'{"event":"init","conversation_id":"--yes"}', set()),
+                (b"{}", set()),
+            ]:
+                agy_output("agy", output, old, self.root)
+            proc.assert_not_called()
+            agy_output("agy", event + b'\n{"incomplete"', set(), self.root)
+            self.assertEqual(
+                proc.call_args.args[0], ["agy", "conversations", "clean", "--yes", sid]
+            )
+
+    def test_workbuddy_reports_authentication_on_stderr(self):
+        with (
+            patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, b"", b"Authentication required."
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "authentication"),
+        ):
+            execute({"kind": "workbuddy", "exe": "codebuddy"}, self.root, "probe", 5)
+
+    def test_codex_uses_local_provider_without_user_tools(self):
+        (self.root / "config.toml").write_text(
+            'model_provider="custom"\n[mcp_servers.test]\ncommand="untrusted"'
+        )
+        with patch.dict(os.environ, CODEX_HOME=str(self.root)):
+            args = command({"kind": "codex", "exe": "codex"}, self.root, snapshot=True)
+        self.assertNotIn("--ignore-user-config", args)
+        self.assertIn("notify=[]", args)
+        self.assertIn("mcp_servers.test.enabled=false", args)
+        self.assertNotIn("untrusted", " ".join(args))
+
+    def test_claude_safe_mode_and_rate_limit(self):
+        engine = {"kind": "claude", "exe": "claude"}
+        cmd = command(engine, self.root)
+        self.assertIn("--safe-mode", cmd)
+        self.assertNotIn("--bare", cmd)
+        self.assertNotIn("history", " ".join(cmd))
+        retry = b'{"type":"system","subtype":"api_retry","error_status":429}'
+        with (
+            patch(
+                "subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd, 1, output=retry),
+            ),
+            self.assertRaisesRegex(ValueError, "rate_limit"),
+        ):
+            execute(engine, self.root, "q", 1, snapshot=True)
+        ok = retry + b'\n{"type":"result","result":"ok","is_error":false}'
+        with patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess(cmd, 0, ok)
+        ):
+            self.assertEqual(execute(engine, self.root, "q", 1, snapshot=True), "ok")

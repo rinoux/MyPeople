@@ -33,11 +33,11 @@ class IsolatedHistoryTest(unittest.TestCase):
             self.assertNotIn("history", " ".join(args))
             if kind == "claude":
                 self.assertIn("--no-session-persistence", args)
-                self.assertIn("--bare", args)
+                self.assertIn("--safe-mode", args)
                 self.assertEqual(args[args.index("--tools") + 1], "")
             else:
                 self.assertIn("--ephemeral", args)
-                self.assertIn("--ignore-user-config", args)
+                self.assertIn("notify=[]", args)
 
     def test_project_metadata(self):
         f = self.home / "claude.jsonl"

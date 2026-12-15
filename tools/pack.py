@@ -19,12 +19,20 @@ if len(sys.argv) > 2 or target.name != name:
 with TemporaryDirectory(dir=target.parent) as tmp:
     archive = Path(tmp) / name
     with ZipFile(archive, "x", compression=ZIP_DEFLATED) as out:
-        for name in ("SKILL.md", "agents/openai.yaml", "scripts/join.py"):
+        for name in (
+            "SKILL.md",
+            "agents/openai.yaml",
+            "scripts/join.py",
+            "scripts/contact.py",
+        ):
             out.write(skill / name, "mypeople/" + name)
         for file in [
             root / "pyproject.toml",
             root / "uv.lock",
             *sorted((root / "mypeople").glob("*.py")),
+            root / "mypeople/workbuddy.mjs",
+            *sorted((root / "mypeople/workbuddian").glob("*.mjs")),
+            root / "mypeople/workbuddian/LICENSE",
         ]:
             out.write(
                 file, "mypeople/scripts/client/" + file.relative_to(root).as_posix()

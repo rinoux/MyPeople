@@ -16,10 +16,13 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from . import native as providers
 from .codex_fork import Codex
-from .index import SOURCES, connect, identity, redact
+from .index import SOURCES, connect, identity, redact, sync
 from .live_fork import ask_owner
+from .native_fork import follow, seeded_answer
 from .query import Library
+from .reply_policy import codex_path
 from .runtime import AgentRuntime, snapshot_answer
 
 SENSITIVE = re.compile(
@@ -72,6 +75,7 @@ class History:
         self.native_disabled = False
         self.refreshed = set()
         self.anchors = {}
+        self.terms = {}
         self.parents = {}
         self.attempted = set()
         if not policy.get("probe"):
@@ -122,7 +126,6 @@ class History:
     def native_hits(self, query):
         if (
             not self.engine
-            or self.adapter.native_source != "codex"
             or self.native_disabled
             or "codex" not in self.lib.sources
             or not query.strip()
@@ -130,7 +133,13 @@ class History:
             return None
         try:
             if not self.native:
-                self.native = Codex(self.engine, self.folder)
+                engine = self.engine
+                if engine["kind"] != "codex":
+                    exe = codex_path()
+                    if not exe or not (self.lib.home / ".codex").is_dir():
+                        return None
+                    engine = {"exe": str(exe)}
+                self.native = Codex(engine, self.folder)
             rows = self.native.search(query)
             return [
                 row
@@ -147,11 +156,28 @@ class History:
         with (self.folder / "selected").open("a", encoding="utf8") as f:
             print(json.dumps([sid, parent, self.anchors.get(sid, 0)]), file=f)
 
+    def ensure_local(self, sid):
+        kind = sid.split("-", 1)[0]
+        if kind not in self.lib.sources:
+            raise ValueError("scope")
+        if kind not in self.refreshed:
+            with closing(connect(self.lib.path)) as db:
+                sync(db, self.lib.home, [kind], self.lib.allows_workspace)
+            self.refreshed.add(kind)
+
     def snapshot(self, sid):
+        self.ensure_local(sid)
         with closing(connect(self.lib.path)) as db:
             db.execute("begin")
             self.lib.session(db, sid)
             anchor = self.anchors.get(sid, 0)
+            if not anchor and sid in self.terms:
+                match = db.execute(
+                    "select seq from messages where sid=? and instr(lower(body),lower(?))>0 order by seq desc limit 1",
+                    (sid, self.terms[sid]),
+                ).fetchone()
+                if match:
+                    anchor = self.anchors[sid] = match["seq"]
             rows = db.execute(
                 """select seq,role,at,body from messages where sid=? and role in ('user','assistant')
             and (seq between ? and ? or seq in (select seq from messages where sid=? order by seq desc limit 6))
@@ -178,6 +204,24 @@ class History:
             "source": sid.split("-", 1)[0],
             "route": "unavailable",
         }
+        if session not in self.parents and self.engine["kind"] in (
+            "codex",
+            "workbuddy",
+            "agy",
+            "claude",
+        ):
+            try:
+                target = providers.parent(self.lib, sid, self.engine)
+                if target and self.engine["kind"] == "codex":
+                    self.parents[session] = target[0]
+                elif target:
+                    result["native_attempt"] = True
+                    answer = follow(self.engine, target, self.question)
+                    result.update(route="native", answer=clean(answer)[:400])
+                    self.remember(sid, None)
+                    return self.track("fork", result)
+            except providers.ERRORS as exc:
+                result["fallback"] = type(exc).__name__
         if session in self.parents:
             result["native_attempt"] = True
             try:
@@ -207,9 +251,6 @@ class History:
                     else type(exc).__name__
                 )
                 self.close()
-                if not self.refreshed:
-                    result["unavailable"] = True
-                    return self.track("fork", result)
             else:
                 result.update(route="native", answer=clean(answer)[:400])
                 self.remember(sid, self.parents[session])
@@ -218,6 +259,19 @@ class History:
         try:
             evidence = self.snapshot(sid)
             if evidence:
+                if (
+                    self.engine["kind"] == "dsh"
+                    and result["source"] == "dsh"
+                    and os.name == "posix"
+                ):
+                    try:
+                        answer = seeded_answer(self.engine, self.question, evidence)
+                    except providers.ERRORS as exc:
+                        result["fallback"] = type(exc).__name__
+                    else:
+                        result.update(route="seed", answer=clean(answer)[:400])
+                        self.remember(sid, None)
+                        return self.track("fork", result, evidence)
                 answer = snapshot_answer(self.engine, self.question, evidence)
                 if answer.lstrip().startswith("{"):
                     term = json.loads(answer).get("lookup")
@@ -277,16 +331,42 @@ class History:
         )
         if len(terms) > 3 or any(len(t) > 120 for t in terms) or self.calls >= 12:
             raise ValueError("搜索超限")
-        rows = None
+        if source and source not in self.lib.sources:
+            raise ValueError("scope")
+        rows = []
         indexed = []
         incomplete = set()
         ages = {}
         for term in terms:
+            native = None
+            orca = {}
+            if term and "orca" in self.lib.sources and source in ("", "orca"):
+                try:
+                    orca = providers.orca_matches(self.lib, term)
+                except providers.ERRORS:
+                    pass
             if source in ("", "codex"):
                 native = self.native_hits(term)
                 if native is not None:
-                    rows = (rows or []) + native
-            for kind in [source] if source else self.lib.sources:
+                    for row in native:
+                        self.terms.setdefault(
+                            identity("codex", row["thread"]["id"]), term
+                        )
+                    rows.extend(native)
+            kinds = [source] if source else self.lib.sources
+            if source == "orca":
+                for provider in orca:
+                    if provider != "orca":
+                        indexed.extend(
+                            providers.matches(self.lib, provider, term, orca)
+                        )
+            for kind in kinds:
+                if kind == "codex" and native:
+                    continue
+                found = providers.matches(self.lib, kind, term, orca)
+                if found:
+                    indexed.extend(found)
+                    continue
                 result = self.lib.context_search(
                     term,
                     source=kind,
@@ -304,11 +384,12 @@ class History:
         hits = []
         seen = set()
         by_source = {}
+        indexed.sort(key=lambda h: not h.get("provider"))
         for hit in indexed:
             self.anchors.setdefault(hit["id"], hit["seq"])
             by_source.setdefault(hit["source"], hit)
         reserve = sum(k != "codex" for k in by_source)
-        for row in rows or []:
+        for row in rows:
             if len(hits) >= 7 - reserve:
                 break
             t = row["thread"]
@@ -317,14 +398,16 @@ class History:
                 continue
             seen.add(key)
             handle = self.sessions.setdefault(key, len(self.sessions) + 1)
-            self.parents[handle] = t["id"]
+            if self.adapter.native_source == "codex":
+                self.parents[handle] = t["id"]
             hits.append(
                 {
                     "session": handle,
                     "source": "codex",
                     "topic": clean(t.get("name") or t.get("preview") or "")[:70],
                     "text": clean(row["snippet"])[:460],
-                    "can_fork": True,
+                    "can_fork": handle in self.parents,
+                    "search": "thread/search",
                 }
             )
         for hit in [*by_source.values(), *indexed]:
@@ -338,20 +421,31 @@ class History:
                     "session": self.sessions[key],
                     "source": hit["source"],
                     "topic": clean(hit["title"])[:70],
+                    "search": hit.get("provider", "index"),
                     **snippet({**hit, "body": hit["excerpt"]}),
                 }
             )
         for hit in hits:
-            hit["route"] = (
-                "native"
-                if hit["session"] in self.parents and self.native
-                else "snapshot"
-            )
+            hit["route"] = "snapshot"
+            if (
+                self.engine
+                and self.engine["kind"] == hit["source"] == "dsh"
+                and os.name == "posix"
+            ):
+                hit["route"] = "seed/snapshot"
+            elif hit["session"] in self.parents and self.native:
+                hit["route"] = "native"
+            elif (
+                self.engine
+                and hit["source"] in (self.engine["kind"], "orca")
+                and self.engine["kind"] in ("claude", "agy", "codex", "workbuddy")
+            ):
+                hit["route"] = "native/snapshot"
         return self.track(
             "search",
             {
                 "matches": hits,
-                "native": rows is not None,
+                "native": any(h["search"] != "index" for h in hits),
                 "incomplete": sorted(incomplete),
                 "indexed_at": ages,
             },
@@ -368,6 +462,7 @@ class History:
         ):
             raise ValueError("无效候选或定位参数")
         sid = next(k for k, v in self.sessions.items() if v == session)
+        self.ensure_local(sid)
         with closing(connect(self.lib.path)) as db:
             self.lib.session(db, sid)
             rows = db.execute(

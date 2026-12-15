@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .engines import launcher
 from .sources import SOURCES
 
 
@@ -17,24 +18,13 @@ def acp_command(source, folder):
             exe,
             "acp",
             "--app-data-dir",
-            folder,
+            "antigravity-cli",
             "--include-default-customizations=false",
             "--sandbox",
         ]
     if source == "workbuddy":
-        cli = shutil.which("codebuddy")
-        bundled = Path(
-            "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs"
-        )
-        if cli:
-            cmd = [cli]
-        elif (
-            sys.platform == "darwin"
-            and bundled.is_file()
-            and (node := shutil.which("node"))
-        ):
-            cmd = [node, str(bundled)]
-        else:
+        cmd = launcher(source)
+        if not cmd:
             return None
         return [
             *cmd,
@@ -118,8 +108,21 @@ def inspect_sources(engine):
     for source in SOURCES:
         present = any(p.exists() for p in roots[source])
         item = {"present": present, "route": "snapshot"}
-        if source == "codex" and engine["kind"] == "codex":
+        if (
+            source in ("codex", "agy", "claude", "workbuddy")
+            and engine["kind"] == source
+            and (source != "workbuddy" or engine.get("prefix"))
+        ):
             item["route"] = "native/snapshot"
+        if source == engine["kind"] == "dsh" and os.name == "posix":
+            item["route"] = "seed/snapshot"
+        if source == "orca" and engine["kind"] in (
+            "codex",
+            "claude",
+            "agy",
+            "workbuddy",
+        ):
+            item["route"] = "delegate/snapshot"
         if present and source in ("agy", "workbuddy"):
             item["acp"] = acp_probe(source)
         result[source] = item

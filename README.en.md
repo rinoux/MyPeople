@@ -26,13 +26,13 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 - **Local calls use MCP over stdio.** The host agent calls MyPeopleLink to find a contact, send a question and wait for a reply. The recipient’s investigator only gets read-only history tools. It cannot send messages itself.
 - **The Hub connects devices.** Channels let people find each other. Only the chosen contact gets the question. Registration and queries use HTTP. The sender opens WebSocket connections on demand to send and watch progress. The inbox keeps a subscription open after login, catches up from its cursor on reconnect and acknowledges messages after saving them. Online means the inbox is connected.
-- **Setup probes ACP capabilities.** The installer sends `initialize` to compatible CLIs. Live messaging, search and forks currently run independently of ACP.
+- **ACP supports discovery and session operations.** Antigravity CLI uses ACP to fork. WorkBuddy desktop uses ACP for replies and its bundled CLI for forks.
 
 ### How the recipient finds evidence
 
 ![The investigator checks authorized sessions through a native fork or redacted snapshot. The inbox service screens the reply.](docs/evidence.en.svg)
 
-1. **Find sessions.** The investigator uses details such as the project, date, symptom or build to call search_history. Source adapters read files and databases for a local index. Where available, native search supplements indexed matches. The investigator selects up to two candidates to check.
+1. **Find sessions.** The responder calls `search_history` across authorized sources. It prefers verified provider hits and checks the local index when no usable hit is available. It can verify up to two candidates.
 2. **Verify the facts.** `fork_history` takes a candidate number. It uses a read-only native fork where possible. Otherwise it builds a redacted snapshot from nearby and recent messages, excluding tool output. The snapshot can request one extra lookup. The investigator can also use `read_history` for context. Missing release notes leave deployment unconfirmed.
 3. **Return the answer.** The inbox checks sensitive data and current permissions. A retry requires a matching policy fingerprint. Original sessions and indexes stay local. The model provider may process selected context. Hub administrators can read stored message bodies.
 
@@ -46,16 +46,34 @@ Your agent asks Alice’s agent directly. It checks the fix and release records 
 
 ### Supported agents
 
-The host, investigator and history source can differ. For example, you can ask from Antigravity while Alice’s computer uses Codex to check a Claude Code session. A receiving device needs one investigator that passes setup checks.
+Each receiving device needs one responder that passes the self-test. ✓ means supported. `→` means MyPeople tries the first method and falls back to the second if needed.
 
-| Product | Skill host argument | Investigator | How its history is checked |
-| --- | --- | --- | --- |
-| Codex | codex | Yes | The Codex engine can call `thread/search` and `thread/fork` through `app-server` or use a snapshot |
-| Claude Code | claude | Yes | Redacted snapshot |
-| Antigravity | agy | No | Redacted snapshot |
-| WorkBuddy | workbuddy | No | Redacted snapshot |
-| DeepSeek Harness | — | No | Redacted snapshot |
-| Orca | — | No | Redacted snapshot |
+| Agent | Ask | Responder | Cross-agent search | Session search | Context inheritance | Follow-ups |
+| --- | :---: | --- | :---: | --- | --- | :---: |
+| Codex | ✓ | Codex CLI | ✓ | Native search → local index | Native fork → snapshot | ✓ |
+| Claude Code | ✓ | Claude Code CLI | ✓ | Orca search → local index | CLI fork¹ → snapshot | ✓ |
+| Antigravity | ✓ | agy CLI | ✓ | Built-in FTS → local index | ACP fork for CLI chats → snapshot | ✓ |
+| WorkBuddy | ✓ | Desktop ACP / CodeBuddy CLI | ✓ | Desktop titles → local index | Bundled CLI fork → snapshot | ✓ |
+| DeepSeek Harness | ✓ | dsh headless | ✓ | Built-in FTS² → local index | Redacted seed² → snapshot | ✓ |
+| Orca | ✓ | Selected agent | ✓ | Orca search → local index | Delegate to provider → snapshot | ✓ |
+
+**Search and follow-up are independent.** Codex uses `thread/search`. With Orca enabled, cross-source queries can also use `orca search` to locate sessions from other authorized providers. WorkBuddy title search does not cover message bodies. Native forks require a verified parent and a matching responder. Cross-product checks use snapshots without switching accounts.
+
+**Follow-ups** stay in the same message thread for up to three rounds within five minutes of the first question. A snapshot follow-up can retrieve fresh evidence from the previously selected session.
+
+**Cross-agent test.** A Windows device sent three work questions to a Mac running WorkBuddy 5.13.1. The Mac searched Codex history through read-only MCP tools and checked snapshots. All three replies matched the original records. Windows was only tested as the sender.
+
+**Installer arguments** in table order are `codex`, `claude`, `agy`, `workbuddy`, `dsh`. For Orca, specify the agent running your chat, e.g. `orca --via codex`. Setup checks the local Orca inventory and configures that agent’s shared Skill and tools. DSH needs permission to run the Skill’s MyPeopleLink script. Other hosts load the MCP configuration directly.
+
+**WorkBuddy desktop** requires Node.js 22+. When setup detects the standard macOS installation, keep the app running and signed in. No separate CodeBuddy CLI login is needed. The model may differ from the one selected in the chat window. Other platforms and Macs without a detected standard installation use a separately signed-in CodeBuddy CLI. A desktop connection failure never triggers an account switch.
+
+**The responder self-test** prints `MyPeople CLI ready` on success. If it fails, the device sends receipts only and does not switch to another product.
+
+**Both routes support follow-ups.** A native fork keeps the original context in a temporary branch, potentially including unredacted tool output. A snapshot gives a separate agent redacted messages near the match and the latest messages, excluding tool output. It can request one more lookup. A follow-up can reuse the session reference to retrieve fresh evidence. Neither route writes to the original chat.
+
+¹ Claude Code uses `--resume` with `--fork-session`. Model rate limits may prevent verification. Codex can briefly retain a fork in the same thread. Other adapters rebuild temporary context for each check.
+
+² Set `MYPEOPLE_DSH_INDEX` to an existing DSH session query SQLite database. An in-memory database requires local index fallback. On POSIX, MyPeople seeds a temporary v4 session with selected redacted excerpts only.
 
 ## Join an existing Hub
 
