@@ -24,6 +24,13 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
                 (msg["id"], json.dumps(msg, ensure_ascii=False)),
             )
 
+    from .pictures import supports_vision
+
+    try:
+        engine = json.loads(client.inbox_path.with_suffix(".engine.json").read_text())
+        vision = supports_vision(engine)
+    except OSError, ValueError, TypeError, AttributeError, KeyError:
+        vision = False
     with client.socket() as socket:
         socket.send(
             json.dumps(
@@ -31,6 +38,8 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
                     "action": "listen",
                     "after": after,
                     "channels": True,
+                    "images": True,
+                    "vision": vision,
                     "updates": update is not None,
                 }
             )

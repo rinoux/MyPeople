@@ -204,7 +204,12 @@ async function run() {
           send({
             id: 3,
             method: "session/prompt",
-            params: { sessionId, prompt: [{ type: "text", text: readFileSync(0, "utf8") }] },
+            params: {
+              sessionId,
+              prompt: process.argv[3] === "--picture"
+                ? JSON.parse(readFileSync(0, "utf8"))
+                : [{ type: "text", text: readFileSync(0, "utf8") }],
+            },
           });
         } else if (id === 3 && result.stopReason === "end_turn" && answer.trim()) resolve(answer.trim());
         else throw Error("incomplete");

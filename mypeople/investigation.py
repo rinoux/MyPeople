@@ -2,16 +2,19 @@
 
 import json
 import re
+import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from urllib.parse import unquote, urlsplit
 
 from .desk import SECRET_REQUEST, requests_write
 from .dialogue import INSUFFICIENT, MAX_QUESTION, MAX_ROUNDS, WINDOW, Result
 from .history_agent import SENSITIVE
 from .index import redact
 from .live_fork import ERRORS, LiveFork, workspace_check
+from .pictures import describe, download
 from .reply_policy import effective
 from .runtime import RECEIPT, AgentRuntime
 from .runtime import run as run_agent
@@ -25,6 +28,40 @@ class Investigation:
     candidate: list | None = None
     branch: LiveFork | None = None
     excerpts: frozenset[int] = frozenset()
+    observations: dict = field(default_factory=dict)
+
+    def read_images(self, client, history, engine, progress, audit):
+        observations = []
+        for turn, msg in enumerate(history[::2], 1):
+            digest = msg.get("image")
+            if not digest:
+                continue
+            text = self.observations.get(digest)
+            if not text and engine and not self.policy.get("local_only"):
+                progress("image")
+                try:
+                    raw = download(client, msg["id"], digest)
+                except ValueError as exc:
+                    if str(exc) == "image_download":
+                        raise
+                    raise ValueError("invalid_image") from exc
+                try:
+                    text = describe(engine, raw)
+                except (
+                    ValueError,
+                    OSError,
+                    KeyError,
+                    subprocess.SubprocessError,
+                ) as exc:
+                    if str(exc) == "isolation":
+                        raise
+                    audit["image_error"] = type(exc).__name__
+                if text and not private(text) and not SENSITIVE.search(text):
+                    self.observations[digest] = text
+                else:
+                    text = None
+            observations.append({"round": turn, "description": text or None})
+        return observations
 
     def close(self):
         if self.branch:
@@ -68,7 +105,9 @@ class Investigation:
         return None
 
     def ask(self, engine, dialogue, audit, progress):
-        if self.branch and self.branch.engine != engine:
+        if self.branch and (
+            self.branch.engine != engine or "image_observations" in dialogue
+        ):
             self.close()
         if engine and not self.policy.get("local_only"):
             if progress and self.branch and self.branch.child:
@@ -116,21 +155,44 @@ class InvestigationManager:
                 and len(history) >= 3
                 and item.mid == history[-3]["id"]
                 and item.policy == policy
-                and history[-2]["kind"] == "answer"
+                and (
+                    history[-2]["kind"] == "answer"
+                    or (item.observations and history[-2]["kind"] == "clarify")
+                )
             ):
                 item.mid = history[-1]["id"]
                 return item
             item.close()
         return Investigation(policy, 0, history[-1]["id"])
 
-    def run(self, key, history, policy, engine, audit, dialogue, progress):
+    def run(
+        self, key, history, policy, engine, audit, dialogue, progress, *, client=None
+    ):
         item = self.take(key, history, policy)
         try:
+            images = item.read_images(client, history, engine, progress, audit)
+            if images:
+                dialogue["image_observations"] = images
+                audit["image_read"] = all(m["description"] for m in images)
             result = item.ask(engine, dialogue, audit, progress)
             if (
-                result.kind == "answer"
-                and dialogue["round"] < MAX_ROUNDS
-                and item.candidate
+                images
+                and not audit["image_read"]
+                and result.kind in ("answer", "clarify", "insufficient")
+            ):
+                missing = "、".join(
+                    str(m["round"]) for m in images if not m["description"]
+                )
+                result = Result(result.kind, f"【第{missing}轮未读图】" + result.text)
+            if result.kind == "clarify":
+                item.close()
+                item.candidate = None
+            if dialogue["round"] < MAX_ROUNDS and (
+                (result.kind == "answer" and item.candidate)
+                or (
+                    result.kind in ("answer", "clarify", "insufficient")
+                    and item.observations
+                )
             ):
                 item.expires = time.monotonic() + WINDOW
                 with self.lock:
@@ -193,14 +255,40 @@ def private(text):
     return SECRET_REQUEST.search(text) or PRIVATE.search(text) or redact(text) != text
 
 
+LINK = re.compile(r"https?://[^\s<>\[\]]+", re.IGNORECASE)
+# Keep adjacent Chinese instructions visible when excluding URL paths from action detection.
+URL_ASCII = re.compile(r"https?://[!-~]+", re.IGNORECASE)
+CREDENTIAL = re.compile(
+    r"(?:^|[?&#;])(?:sig(?:nature)?|[\w-]+-signature|auth|key|token|pwd|pass|credential|session(?:id)?|code)=",
+    re.IGNORECASE,
+)
+
+
+def outside_scope(text):
+    # Check references as data. Preserve the original question for the investigator.
+    for match in LINK.finditer(text):
+        try:
+            url = urlsplit(match[0].split("？", 1)[0])
+            if (
+                not url.hostname
+                or url.username is not None
+                or CREDENTIAL.search(unquote(match[0]))
+            ):
+                return True
+        except ValueError:
+            return True
+    inspected = LINK.sub(lambda m: unquote(m[0].split("://", 1)[1]), text)
+    return bool(
+        private(inspected)
+        or SENSITIVE.search(inspected)
+        or requests_write(URL_ASCII.sub(" ", text))
+    )
+
+
 def investigate(
     policy, question, progress=None, *, engine=None, audit=None, dialogue=None
 ):
-    if (
-        not 1 <= len(question.strip()) <= MAX_QUESTION
-        or private(question)
-        or requests_write(question)
-    ):
+    if not 1 <= len(question.strip()) <= MAX_QUESTION or outside_scope(question):
         return Result("declined", "仅支持简短的只读问题，不能提供私密信息或执行操作。")
     if policy.get("local_only"):
         return Result("receipt", "接收端已设置为仅收件，不会自动检索历史或回答。")

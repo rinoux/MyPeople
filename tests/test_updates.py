@@ -49,7 +49,7 @@ class Updates(unittest.TestCase):
         self.client.contacts.return_value = {}
         self.client.call.side_effect = lambda action, **data: data
 
-    def manifest(self, version, permissions=1):
+    def manifest(self, version, permissions=updates.PERMISSIONS):
         raw = json.dumps({"version": version, "permissions": permissions}).encode()
         return json.dumps(
             {"payload": raw.decode(), "signature": self.key.sign(raw).hex()}
@@ -64,7 +64,7 @@ class Updates(unittest.TestCase):
         self.fetch.return_value = self.manifest("0.3.1").replace(b"0.3.1", b"0.3.2")
         with self.assertRaises(InvalidSignature):
             updates.latest(self.old)
-        self.fetch.return_value = self.manifest("0.3.1", 2)
+        self.fetch.return_value = self.manifest("0.3.1", updates.PERMISSIONS + 1)
         with self.assertRaisesRegex(PermissionError, "approval"):
             updates.latest(self.old)
 

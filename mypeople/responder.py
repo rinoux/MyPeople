@@ -20,7 +20,7 @@ from .dialogue import (
     Result,
 )
 from .index import SOURCES, connect, sync
-from .investigation import InvestigationManager, investigate, private
+from .investigation import InvestigationManager, investigate, outside_scope
 from .onboard import write
 from .query import Library
 from .reply_policy import effective
@@ -83,8 +83,7 @@ def process(client, db, config):
         if not msg.get("tracked", True):
             return
         if (
-            private(msg["body"])
-            or requests_write(msg["body"])
+            outside_scope(msg["body"])
             or not 1 <= len(msg["body"].strip()) <= MAX_QUESTION
         ):
             return report("declined", "scope")
@@ -132,18 +131,28 @@ def process(client, db, config):
                 with DEADLINE.set(deadline):
                     if deadline <= time.monotonic():
                         raise TimeoutError
-                    if typed:
+                    if typed or msg.get("image"):
                         dialogue = {
                             "round": turn,
                             "question": msg["body"],
                             "previous": [
-                                {"kind": m["kind"], "text": m["body"]}
+                                {
+                                    "kind": m["kind"],
+                                    "text": m["body"],
+                                }
                                 for m in history[:-1]
                             ],
                         }
                         key = (config, msg["sender"], msg.get("channel"), thread)
                         result = manager.run(
-                            key, history, policy, engine, audit, dialogue, progress
+                            key,
+                            history,
+                            policy,
+                            engine,
+                            audit,
+                            dialogue,
+                            progress,
+                            client=client,
                         )
                     else:
                         result = investigate(

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="380" viewBox="0 0 1000 380" role="img" aria-labelledby="title">
+<title id="title">更新策略与安装包分开传递</title>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"PingFang SC","Microsoft YaHei",sans-serif}</style>
+<rect width="1000" height="380" rx="18" fill="#f6f9fd"/>
+<path d="M0 77V18Q0 0 18 0H982Q1000 0 1000 18V77Z" fill="#122641"/>
+<text x="33" y="49" font-size="24" font-weight="700" fill="#73e2c5">04</text>
+<path d="M85 23v31" stroke="#48607b" stroke-width="2"/>
+<text x="109" y="49" font-size="26" font-weight="650" fill="white">更新策略与安装包分开传递</text>
+<defs><marker id="end" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#476782"/></marker></defs>
+<g fill="none" stroke="#476782" stroke-width="2.5" marker-end="url(#end)">
+<path d="M295 160H410"/><path d="M295 294H410"/><path d="M660 227H721"/>
+</g>
+<rect x="30" y="108" width="265" height="104" rx="16" fill="#edf2ff" stroke="#bed2e0"/>
+<text x="162.5" y="152.0" font-size="22" font-weight="650" text-anchor="middle" fill="#122641">私有 Hub</text>
+<text x="162.5" y="189.0" font-size="17" font-weight="400" text-anchor="middle" fill="#36536b">管理员指定范围和版本</text>
+<rect x="30" y="242" width="265" height="104" rx="16" fill="#edf2ff" stroke="#bed2e0"/>
+<text x="162.5" y="286.0" font-size="22" font-weight="650" text-anchor="middle" fill="#122641">GitHub Releases</text>
+<text x="162.5" y="323.0" font-size="17" font-weight="400" text-anchor="middle" fill="#36536b">签名清单和安装包</text>
+<rect x="415" y="108" width="245" height="238" rx="16" fill="#dcf6ef" stroke="#bed2e0"/>
+<text x="537.5" y="196.0" font-size="22" font-weight="650" text-anchor="middle" fill="#122641">本机更新器</text>
+<text x="537.5" y="233.0" font-size="17" font-weight="400" text-anchor="middle" fill="#36536b">核对策略与签名</text>
+<text x="537.5" y="270.0" font-size="17" font-weight="400" text-anchor="middle" fill="#36536b">验证引擎和收信连接</text>
+<rect x="726" y="146" width="244" height="162" rx="16" fill="#ffffff" stroke="#bed2e0"/>
+<text x="848.0" y="196.0" font-size="22" font-weight="650" text-anchor="middle" fill="#122641">切换版本</text>
+<text x="848.0" y="233.0" font-size="17" font-weight="400" text-anchor="middle" fill="#36536b">旧任务继续执行</text>
+<text x="848.0" y="270.0" font-size="17" font-weight="400" text-anchor="middle" fill="#36536b">新请求交给新版</text>
+<text x="352" y="145" font-size="16" text-anchor="middle" fill="#36536b">WSS</text>
+<text x="352" y="279" font-size="16" text-anchor="middle" fill="#36536b">HTTPS</text>
+</svg>

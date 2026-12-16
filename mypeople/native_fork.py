@@ -13,7 +13,10 @@ from .dialogue import remaining
 from .runtime import agy_sessions, claude_output, command
 
 
-async def agy_branch(exe, folder, parent):
+async def agy_branch(exe, folder, parent, *, picture=None):
+    chunks = []
+    session = None
+    before = agy_sessions() if picture else set()
     proc = await asyncio.create_subprocess_exec(
         exe,
         "acp",
@@ -40,16 +43,40 @@ async def agy_branch(exe, folder, parent):
             response = json.loads(line)
             if "method" in response and "id" in response:
                 raise ValueError("permission")
+            if picture and response.get("method") == "session/update":
+                params = response["params"]
+                update = params["update"]
+                if params["sessionId"] != session or update["sessionUpdate"].startswith(
+                    "tool_call"
+                ):
+                    raise ValueError("isolation")
+                if update["sessionUpdate"] == "agent_message_chunk":
+                    chunks.append(update["content"].get("text", ""))
             if response.get("id") == i:
                 return response["result"]
         raise ValueError("acp closed")
 
     try:
-        async with asyncio.timeout(remaining(14)):
+        async with asyncio.timeout(remaining(100 if picture else 14)):
             caps = (
                 await call(1, "initialize", protocolVersion=1, clientCapabilities={})
-            )["agentCapabilities"]["sessionCapabilities"]
-            if "fork" not in caps:
+            )["agentCapabilities"]
+            if picture:
+                if not caps.get("promptCapabilities", {}).get("image"):
+                    raise ValueError("image_unsupported")
+                sid = (await call(2, "session/new", cwd=str(folder), mcpServers=[]))[
+                    "sessionId"
+                ]
+                if str(UUID(sid)) != sid or sid in before:
+                    raise ValueError("isolation")
+                session = sid
+                result = await call(
+                    3, "session/prompt", sessionId=session, prompt=picture
+                )
+                if result.get("stopReason") != "end_turn" or not chunks:
+                    raise ValueError("image_unsupported")
+                return "".join(chunks)
+            if "fork" not in caps["sessionCapabilities"]:
                 raise ValueError("unsupported")
             return (
                 await call(
@@ -60,6 +87,17 @@ async def agy_branch(exe, folder, parent):
         if proc.returncode is None:
             proc.kill()
         await proc.wait()
+        if session and session in agy_sessions():
+            await asyncio.to_thread(
+                subprocess.run,
+                [exe, "conversations", "clean", "--yes", session],
+                cwd=folder,
+                stdin=-3,
+                stdout=-3,
+                stderr=-3,
+                check=True,
+                timeout=8,
+            )
 
 
 def agy_answer(cmd, folder, key, prompt):

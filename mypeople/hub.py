@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -23,6 +24,8 @@ from starlette.websockets import WebSocketDisconnect
 MAX_ROUNDS = 3
 WINDOW = 15 * 60
 MAX_QUESTION = 300
+IMAGE_BYTES = 2 * 1024 * 1024
+IMAGE_FRAME = 4 * ((IMAGE_BYTES + 2) // 3) + 16384
 
 
 def advance(last, prior, recipient, kind, age):
@@ -80,6 +83,9 @@ CREATE TABLE IF NOT EXISTS messages(
  sender TEXT NOT NULL REFERENCES users(handle),recipient TEXT NOT NULL REFERENCES users(handle),
  body TEXT NOT NULL,created INTEGER NOT NULL, request_id TEXT NOT NULL, parent TEXT,
  UNIQUE(sender,request_id));
+CREATE TABLE IF NOT EXISTS images(
+ mid INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ digest TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS dialogue(
  mid INTEGER PRIMARY KEY REFERENCES messages(id),
  kind TEXT NOT NULL,round_no INTEGER NOT NULL,prior INTEGER UNIQUE REFERENCES messages(id));
@@ -356,7 +362,9 @@ def error(status):
                 403: "administrator required",
                 404: "unavailable",
                 409: "conflict",
+                412: "recipient image protocol unavailable",
                 413: "too large",
+                415: "recipient vision unavailable",
             }[status]
         },
         status_code=status,
@@ -533,9 +541,11 @@ STAGES = {
     "sent": ("",),
     "delivered": ("",),
     "accepted": ("",),
-    "processing": ("search", "read", "verify", "review", "generate"),
+    "processing": ("image", "search", "read", "verify", "review", "generate"),
     "declined": ("disabled", "not_allowed", "scope", "policy_changed"),
     "failed": (
+        "image_download",
+        "invalid_image",
         "timeout",
         "queue_timeout",
         "model_timeout",
@@ -626,7 +636,7 @@ def snapshot(path, me, thread, mid):
             )
         ]
         message = db.execute(
-            "select id,thread,sender,recipient,body,created,channel,kind,round_no from messages left join dialogue on mid=id where thread=? and recipient=? and id>? order by id limit 1",
+            "select id,thread,sender,recipient,body,created,channel,(select digest from images where mid=messages.id) as image,kind,round_no from messages left join dialogue on mid=id where thread=? and recipient=? and id>? order by id limit 1",
             (thread, me, mid),
         ).fetchone()
         return JSONResponse(
@@ -640,7 +650,7 @@ def snapshot(path, me, thread, mid):
         )
 
 
-def dispatch(path, token, data):
+def dispatch(path, token, data, image_peers=None):
     with closing(connect(path)) as db, db:
         if data.get("action") == "register":
             return register(db, token, data)
@@ -665,6 +675,18 @@ def dispatch(path, token, data):
         thread = data.get("thread", "")
         if not isinstance(thread, str) or len(thread) > 64:
             return error(400)
+        if op == "image":
+            mid = data.get("mid")
+            if type(mid) is not int or not 0 < mid < 2**63:
+                return error(400)
+            row = db.execute(
+                """select data from images join messages on messages.id=images.mid
+                where mid=? and (sender=? or recipient=?)""",
+                (mid, me, me),
+            ).fetchone()
+            if not row:
+                return error(404)
+            return JSONResponse({"data": base64.b64encode(row[0]).decode()})
         if op == "status":
             mid = data.get("after")
             if type(mid) is not int or not 0 < mid < 2**63:
@@ -686,7 +708,7 @@ def dispatch(path, token, data):
             if op == "inbox" and data.get("channels") is not True:
                 clause += " and channel is null"
             rows = db.execute(
-                "select id,thread,sender,recipient,body,created,channel,kind,round_no,exists(select 1 from events where mid=messages.id and state='sent') as tracked from messages left join dialogue on mid=id where "
+                "select id,thread,sender,recipient,body,created,channel,(select digest from images where mid=messages.id) as image,kind,round_no,exists(select 1 from events where mid=messages.id and state='sent') as tracked from messages left join dialogue on mid=id where "
                 + clause
                 + " and id>? order by id limit 51",
                 (*args, after),
@@ -707,10 +729,10 @@ def dispatch(path, token, data):
             )
         if op != "send":
             return error(400)
-        return send_message(db, me, data, thread, scope)
+        return send_message(db, me, data, thread, scope, image_peers)
 
 
-def send_message(db, me, data, thread, scope):
+def send_message(db, me, data, thread, scope, image_peers):
     if set(data) - {
         "action",
         "recipient",
@@ -720,8 +742,24 @@ def send_message(db, me, data, thread, scope):
         "channel",
         "kind",
         "prior",
+        "image",
     }:
         return error(400)
+    picture = None
+    image_hash = None
+    if "image" in data:
+        encoded = data["image"]
+        if not isinstance(encoded, str) or len(encoded) > IMAGE_FRAME:
+            return error(400)
+        try:
+            picture = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            return error(400)
+        if len(picture) > IMAGE_BYTES or not picture.startswith(
+            (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+        ):
+            return error(400)
+        image_hash = hashlib.sha256(picture).hexdigest()
     kind = data.get("kind")
     prior = data.get("prior")
     if kind not in (None, "ask", "clarify", "answer", "followup"):
@@ -768,6 +806,11 @@ def send_message(db, me, data, thread, scope):
         "select * from messages where sender=? and request_id=?", (me, key)
     ).fetchone()
     if prev:
+        saved = db.execute(
+            "select digest from images where mid=?", (prev["id"],)
+        ).fetchone()
+        if (saved[0] if saved else None) != image_hash:
+            return error(409)
         turn = db.execute(
             "select kind,prior from dialogue where mid=?", (prev["id"],)
         ).fetchone()
@@ -782,6 +825,13 @@ def send_message(db, me, data, thread, scope):
         return JSONResponse(
             {"id": prev["id"], "thread": prev["thread"], "recipient": to}
         )
+    # Check after replay so a lost ACK remains recoverable after disconnect.
+    if picture:
+        level = (image_peers or {}).get(to, 0)
+        if not level:
+            return error(412)
+        if kind in ("ask", "followup") and level < 2:
+            return error(415)
     turn_no = 1
     if kind in ("ask", "followup") and len(body) > MAX_QUESTION:
         return error(400)
@@ -800,8 +850,9 @@ def send_message(db, me, data, thread, scope):
         if (
             kind == "followup"
             and db.execute(
-                """select 1 from messages where thread=? and sender=? and trim(body)=trim(?)""",
-                (thread, me, body),
+                """select 1 from messages left join images on images.mid=messages.id
+                where thread=? and sender=? and trim(body)=trim(?) and images.digest is ?""",
+                (thread, me, body, image_hash),
             ).fetchone()
         ):
             return error(409)
@@ -810,6 +861,8 @@ def send_message(db, me, data, thread, scope):
         "insert into messages(thread,sender,recipient,body,created,request_id,parent,channel) values(?,?,?,?,?,?,?,?)",
         (target, me, to, body, int(time.time()), key, thread, scope or None),
     ).lastrowid
+    if picture:
+        db.execute("insert into images values(?,?,?)", (mid, image_hash, picture))
     if kind:
         db.execute("insert into dialogue values(?,?,?,?)", (mid, kind, turn_no, prior))
     if not thread or kind == "followup":
@@ -908,9 +961,17 @@ def app(path):
 
         async def receive():
             raw = await asyncio.wait_for(ws.receive_text(), timeout=45)
-            if len(raw.encode()) > 16384:
+            size = len(raw.encode())
+            if size > IMAGE_FRAME:
                 raise ValueError
             data = json.loads(raw)
+            if size > 16384 and not (
+                isinstance(data, dict)
+                and data.get("action") == "send"
+                and isinstance(data.get("image"), str)
+                and size - len(data["image"]) <= 16384
+            ):
+                raise ValueError
             if not isinstance(data, dict):
                 raise TypeError
             json.dumps(data, ensure_ascii=False).encode()
@@ -940,7 +1001,12 @@ def app(path):
                 )
                 return await ws.close()
             if data.get("action") == "send":
-                response = await run_in_threadpool(dispatch, path, token, data)
+                peers = None
+                if "image" in data:
+                    peers = {
+                        user: min(active.values()) for user, active in listeners.items()
+                    }
+                response = await run_in_threadpool(dispatch, path, token, data, peers)
                 payload = json.loads(response.body)
                 if response.status_code == 201:
                     notify(payload["thread"])
@@ -962,7 +1028,10 @@ def app(path):
             ):
                 raise ValueError
             event = asyncio.Event()
-            listeners.setdefault(me, set()).add(event)
+            level = 0
+            if data.get("images") is True:
+                level = 2 if data.get("vision") is True else 1
+            listeners.setdefault(me, {})[event] = level
             last_update = 0
             try:
                 await ws.send_json({"type": "ready", "me": me})
@@ -1016,7 +1085,7 @@ def app(path):
                             if await receive() != {"type": "pong"}:
                                 raise ValueError
             finally:
-                listeners[me].discard(event)
+                del listeners[me][event]
                 if not listeners[me]:
                     del listeners[me]
         except WebSocketDisconnect:
@@ -1053,8 +1122,13 @@ def app(path):
         if data.get("action") == "contacts" and result.status_code == 200:
             account = json.loads(result.body)
             account["dialogue"] = 1
+            account["images"] = 1
             for contact in account["contacts"]:
-                contact["online"] = contact["handle"] in listeners
+                active = listeners.get(contact["handle"], {})
+                contact["online"] = bool(active)
+                level = min(active.values(), default=0)
+                contact["images"] = level >= 1
+                contact["vision"] = level >= 2
             return JSONResponse(account)
         return result
 
@@ -1116,7 +1190,8 @@ def main():
             ssl_certfile=a.cert,
             ssl_keyfile=a.key,
             ws="websockets-sansio",
-            ws_max_size=16384,
+            ws_max_size=IMAGE_FRAME,
+            ws_max_queue=2,
             timeout_graceful_shutdown=4,
             ws_per_message_deflate=False,
             port=a.port,

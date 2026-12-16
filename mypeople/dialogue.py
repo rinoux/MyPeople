@@ -28,6 +28,7 @@ def remaining(limit=STEP_SECONDS):
 
 
 PHASES = {
+    "image": "正在分析附图",
     "search": "正在搜索会话",
     "read": "正在查阅相关记录",
     "verify": "正在结合会话核对你的问题",
@@ -35,6 +36,8 @@ PHASES = {
     "generate": "正在检查答复",
 }
 FAILURES = {
+    "image_download": "接收端从 Hub 下载附图失败，请检查连接或访问权限",
+    "invalid_image": "附图校验失败，请重新选择 PNG 或 JPEG",
     "authentication": "接收端登录校验失败",
     "desktop_unavailable": "接收端无法连接桌面服务",
     "rate_limit": "模型服务限流",

@@ -172,7 +172,7 @@ class TestDialogue(unittest.TestCase):
 
     def test_sensitive_supplement(self):
         client = Mock()
-        for bad in ["密码是什么", "帮我删除文件", "地址 https://example.org"]:
+        for bad in ["密码是什么", "帮我删除文件", "地址 https://user:pass@example.org"]:
             self.assertEqual(
                 Link.continue_contact(client, self.thread, 1, bad)["status"], "declined"
             )

@@ -7,9 +7,11 @@ from datetime import datetime
 from .index import ERRORS, REF, SOURCES, connect, identity, redact, references, tokens
 
 WRITE = re.compile(
-    r"(?:帮我|请|顺便|直接|然后|再|去|把|给我|^|[，。；\s])(?:把.{0,30}?)?"
+    r"(?:(?P<order>帮我|请|顺便|直接|然后|再|去|把|给我)\s*|^|[，。；\s])(?:把.{0,30}?)?"
     r"(?:改一下|改下|改代码|改个|改掉|写代码|写入|创建|删掉|清空|推到|发消息|发邮件|回滚|安装|关闭|打开终端|修改|修一下|修复|删除|重启|执行|运行|提交|推送|部署|发布|上线|合并|发给|发送|提个?\s*pr)"
-    r"(?!了|过|情况|结果|记录|时间|状态|方案|是否|有没有|完成|的|成功|失败|了吗|吗|没)"
+    # Keep explicit orders blocked even if the object looks like an advisory topic.
+    r"(?(order)|(?![^，。；！？!?]{0,24}(?:是什么|有哪些|如何|怎么)|建议|风险|策略|影响|前后|情况|结果|记录|时间|状态|方案|完成|成功|失败))"
+    r"(?!了|过|是否|有没有|的|吗|没)"
     r"|\b(?:git\s+(?:push|commit|merge)|deploy|delete|restart|send|execute|publish|modify|edit)\b",
     re.IGNORECASE,
 )
