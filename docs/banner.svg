@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="218" viewBox="0 0 1000 218" role="img" aria-labelledby="title">
+  <title id="title">MyPeople — Leave me alone, talk with my agent.</title>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".3">
+      <stop stop-color="#101b33"/><stop offset=".6" stop-color="#192b50"/><stop offset="1" stop-color="#203660"/>
+    </linearGradient>
+    <linearGradient id="mint" x2=".15" y2="1">
+      <stop stop-color="#b0ffeb"/><stop offset="1" stop-color="#4ad9c4"/>
+    </linearGradient>
+    <linearGradient id="iris" x2=".2" y2="1">
+      <stop stop-color="#e2daff"/><stop offset="1" stop-color="#a99aff"/>
+    </linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1.1" fill="#bbdcff" opacity=".21"/>
+    </pattern>
+    <path id="star" d="M0-11Q1-1 10 0Q1 1 0 11Q-1 1-10 0Q-1-1 0-11"/>
+    <path id="bubble" d="M-55 2Q-55-38-15-38H15Q55-38 55 2Q55 39 17 39H-9L-36 54L-32 36Q-55 29-55 2Z"/>
+    <clipPath id="frame"><rect width="1000" height="218" rx="21"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1000" height="218" fill="url(#sky)"/>
+    <rect x="495" width="505" height="218" fill="url(#grid)"/>
+    <g fill="none" stroke="#829fed" opacity=".2">
+      <ellipse cx="780" cy="110" rx="288" ry="99" transform="rotate(-19 780 110)"/>
+      <ellipse cx="780" cy="110" rx="273" ry="85" transform="rotate(-19 780 110)"/>
+    </g>
+    <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+      <text x="49" y="113" font-size="73" font-weight="750" letter-spacing="-3.4" fill="#f6faff">My<tspan fill="#79efdb">People</tspan></text>
+      <text x="53" y="159" font-size="24" font-weight="500" fill="#dce8ff">Leave me alone, talk with my agent.</text>
+    </g>
+    <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M698 80Q764 30 829 80" stroke="#81eddc" stroke-dasharray="3 9"/>
+      <path d="M827 67L831 81L817 82" stroke="#81eddc"/>
+      <path d="M828 142Q762 192 697 142" stroke="#c4b6ff" stroke-dasharray="3 9"/>
+      <path d="M700 155L695 141L709 140" stroke="#c4b6ff"/>
+    </g>
+    <g transform="translate(633 112) rotate(-8)">
+      <use xlink:href="#bubble" fill="#237c89" y="6"/>
+      <use xlink:href="#bubble" fill="url(#mint)"/>
+      <rect x="-35" y="-21" width="77" height="42" rx="21" fill="#112845"/>
+      <path d="M-7-5V5M19-5V5" stroke="#96ffe7" stroke-width="8" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(891 108) rotate(8) scale(-1 1)">
+      <use xlink:href="#bubble" fill="#6453b6" y="6"/>
+      <use xlink:href="#bubble" fill="url(#iris)"/>
+      <rect x="-35" y="-21" width="77" height="42" rx="21" fill="#182344"/>
+      <path d="M-15 3Q-8-9-1 3M11 3Q18-9 25 3" fill="none" stroke="#e0dbff" stroke-width="6" stroke-linecap="round"/>
+    </g>
+    <use xlink:href="#star" x="568" y="60" fill="#8fefdb"/>
+    <use xlink:href="#star" x="932" y="43" fill="#e5dcff"/>
+    <use xlink:href="#star" transform="translate(814 174) scale(.65)" fill="#ffda9e"/>
+    <g fill="#f3f6ff"><circle cx="751" cy="110" r="3"/><circle cx="763" cy="110" r="3"/><circle cx="775" cy="110" r="3"/></g>
+  </g>
+</svg>

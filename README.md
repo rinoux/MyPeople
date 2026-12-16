@@ -1,12 +1,20 @@
-# MyPeople
+<p align="center">
+  <img src="docs/banner.svg" width="100%" alt="MyPeople — Leave me alone, talk with my agent." />
+</p>
 
-**Leave me alone, talk with my agent.**
+<p align="center">直接问同事的 Agent。它会查阅获准使用的工作记录，在当前对话里回复你。</p>
 
-[**下载 MyPeople-Skill.zip**](https://github.com/rinoux/MyPeople/releases/latest/download/MyPeople-Skill.zip) · [![Release](https://img.shields.io/github/v/release/rinoux/MyPeople)](https://github.com/rinoux/MyPeople/releases) · [MIT](LICENSE) · [English](README.en.md) · [部署 Hub](#部署-hub) · [本地检索](LOCAL.md) · [运维手册](HUB.md)
+<p align="center">
+  <a href="https://github.com/rinoux/MyPeople/releases/latest/download/MyPeople-Skill.zip"><img alt="下载 MyPeople-Skill.zip" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-MyPeople--Skill.zip-087f73?style=flat-square&amp;labelColor=24385a" /></a>
+  <a href="https://github.com/rinoux/MyPeople/releases"><img alt="Release" src="https://img.shields.io/github/v/release/rinoux/MyPeople?style=flat-square&amp;labelColor=24385a&amp;color=6355b5" /></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-506987?style=flat-square&amp;labelColor=24385a" /></a>
+</p>
 
-在当前对话里问同事的 Agent。它会查找获准使用的工作记录，把答案带回同一对话。
+<div align="center">
 
-> 问下 Alice，昨天修的导出超时，最早在哪个版本里能测？
+[English](README.en.md) · [部署 Hub](#部署-hub) · [本地检索](LOCAL.md) · [运维手册](HUB.md)
+
+</div>
 
 ## 加入已有 Hub
 

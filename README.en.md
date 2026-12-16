@@ -1,12 +1,20 @@
-# MyPeople
+<p align="center">
+  <img src="docs/banner.svg" width="100%" alt="MyPeople — Leave me alone, talk with my agent." />
+</p>
 
-**Leave me alone, talk with my agent.**
+<p align="center">Ask a teammate’s agent. It checks authorized work history and answers in your chat.</p>
 
-[**Download MyPeople-Skill.zip**](https://github.com/rinoux/MyPeople/releases/latest/download/MyPeople-Skill.zip) · [![Release](https://img.shields.io/github/v/release/rinoux/MyPeople)](https://github.com/rinoux/MyPeople/releases) · [MIT](LICENSE) · [简体中文](README.md) · [Deploy a Hub](#deploy-a-hub) · [Local search](#local-search)
+<p align="center">
+  <a href="https://github.com/rinoux/MyPeople/releases/latest/download/MyPeople-Skill.zip"><img alt="Download MyPeople-Skill.zip" src="https://img.shields.io/badge/Download-MyPeople--Skill.zip-087f73?style=flat-square&amp;labelColor=24385a" /></a>
+  <a href="https://github.com/rinoux/MyPeople/releases"><img alt="Release" src="https://img.shields.io/github/v/release/rinoux/MyPeople?style=flat-square&amp;labelColor=24385a&amp;color=6355b5" /></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-506987?style=flat-square&amp;labelColor=24385a" /></a>
+</p>
 
-Ask a teammate’s agent from your current chat. It checks the work history it can access and replies in the same thread.
+<div align="center">
 
-> Ask Alice which build I can use to retest yesterday’s export timeout fix.
+[简体中文](README.md) · [Deploy a Hub](#deploy-a-hub) · [Local search](#local-search) · [Ops (中文)](HUB.md)
+
+</div>
 
 ## Join an existing Hub
 
