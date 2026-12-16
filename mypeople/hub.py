@@ -60,6 +60,12 @@ CREATE TABLE IF NOT EXISTS members(
  channel TEXT REFERENCES channels(name),handle TEXT REFERENCES users(handle),PRIMARY KEY(channel,handle));
 CREATE INDEX IF NOT EXISTS by_user ON members(handle,channel);
 CREATE TABLE IF NOT EXISTS admins(handle TEXT PRIMARY KEY REFERENCES users(handle));
+CREATE TABLE IF NOT EXISTS update_policy(
+ id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL,seq INTEGER NOT NULL,changed INTEGER NOT NULL);
+INSERT OR IGNORE INTO update_policy VALUES(1,'auto',0,0);
+CREATE TABLE IF NOT EXISTS update_targets(
+ handle TEXT PRIMARY KEY REFERENCES users(handle),seq INTEGER NOT NULL, version TEXT NOT NULL,
+ channel TEXT NOT NULL, actor TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS channel_owners(
  channel TEXT PRIMARY KEY,owner TEXT NOT NULL,FOREIGN KEY(channel,owner) REFERENCES members(channel,handle));
 CREATE TABLE IF NOT EXISTS shared_codes(
@@ -186,6 +192,82 @@ def channels(db, me):
     ]
 
 
+def update_plan(db, me):
+    row = db.execute(
+        """select p.mode,coalesce(t.seq,p.changed) seq,t.version
+        from update_policy p left join update_targets t on t.handle=?
+        where p.id=1""",
+        (me,),
+    ).fetchone()
+    return dict(row)
+
+
+def manage_updates(db, me, data):
+    op = data["action"]
+    db.execute("begin immediate")
+    if not db.execute("select 1 from admins where handle=?", (me,)).fetchone():
+        return error(403)
+    if op == "set_update_policy":
+        mode = data.get("mode")
+        if set(data) != {"action", "mode"} or mode not in ("auto", "managed"):
+            return error(400)
+        changed = db.execute(
+            "update update_policy set mode=?,seq=seq+1,changed=seq+1 where mode<>?",
+            (mode, mode),
+        ).rowcount
+        if changed:
+            db.execute("delete from update_targets")
+        return JSONResponse({"mode": mode, "changed": bool(changed)})
+    fields = {"action", "channel", "all_members"}
+    if op == "notify_update":
+        fields.add("version")
+    channel = data.get("channel")
+    everyone = data.get("all_members")
+    if (
+        set(data) != fields
+        or not isinstance(channel, str)
+        or type(everyone) is not bool
+        or bool(channel) == everyone
+    ):
+        return error(400)
+    if (
+        channel
+        and not db.execute("select 1 from channels where name=?", (channel,)).fetchone()
+    ):
+        return error(404)
+    if op == "update_status":
+        members = {}
+        for row in db.execute(
+            """select u.handle,d.skill_version,t.version from users u
+            left join devices d using(handle) left join update_targets t using(handle)
+            where ?='' or u.handle in (select handle from members where channel=?)
+            order by u.handle,d.skill_version""",
+            (channel, channel),
+        ):
+            member = members.setdefault(
+                row[0], {"handle": row[0], "target": row[2], "versions": []}
+            )
+            member["versions"].append(row[1])
+        return JSONResponse(
+            {"mode": update_plan(db, me)["mode"], "members": list(members.values())}
+        )
+    version = data["version"]
+    if not isinstance(version, str) or not re.fullmatch(
+        r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", version
+    ):
+        return error(400)
+    seq = db.execute("update update_policy set seq=seq+1 returning seq").fetchone()[0]
+    count = db.execute(
+        """insert or replace into update_targets(handle,seq,version,channel,actor,created)
+        select handle,?,?,?,?,? from users where ?='' or handle in
+        (select handle from members where channel=?)""",
+        (seq, version, channel, me, int(time.time()), channel, channel),
+    ).rowcount
+    return JSONResponse(
+        {"seq": seq, "version": version, "recipients": count, "channel": channel}
+    )
+
+
 def directory(db, me, scope):
     mine = channels(db, me)
     if scope and scope not in mine:
@@ -223,6 +305,7 @@ def directory(db, me, scope):
         {
             "me": me,
             "skill_versions": versions[me],
+            "update": update_plan(db, me),
             "channels": mine,
             "contacts": [people[k] for k in sorted(people)],
         }
@@ -270,6 +353,7 @@ def error(status):
             "error": {
                 400: "invalid request",
                 401: "unauthorized",
+                403: "administrator required",
                 404: "unavailable",
                 409: "conflict",
                 413: "too large",
@@ -391,7 +475,7 @@ def register(db, token, data):
     fields = {"action", "handle", "device_id", "skill_revision"}
     if (
         not fields <= data.keys()
-        or data.keys() - fields - {"invite", "name", "skill_version"}
+        or data.keys() - fields - {"invite", "name", "skill_version", "update_seq"}
         or ("skill_version" in data and not valid_version(data))
         or not all(isinstance(v, str) for v in data.values())
     ):
@@ -408,6 +492,14 @@ def register(db, token, data):
     account = db.execute(
         "select handle from users where digest=?", (digest(token),)
     ).fetchone()
+    if "update_seq" in data:
+        if not account or account[0] != user:
+            return error(401)
+        plan = update_plan(db, user)
+        if data["update_seq"] != str(plan["seq"]) or (
+            plan["mode"] == "managed" and plan["version"] != data.get("skill_version")
+        ):
+            return error(409)
     if account:
         if account[0] != user:
             return error(401)
@@ -425,7 +517,13 @@ def register(db, token, data):
     return JSONResponse(
         {
             k: data[k]
-            for k in ("handle", "device_id", "skill_revision", "skill_version")
+            for k in (
+                "handle",
+                "device_id",
+                "skill_revision",
+                "skill_version",
+                "update_seq",
+            )
             if k in data
         }
     )
@@ -553,6 +651,8 @@ def dispatch(path, token, data):
             return error(401)
         me = me[0]
         op = data.get("action")
+        if op in ("notify_update", "set_update_policy", "update_status"):
+            return manage_updates(db, me, data)
         if op in ("create_channel", "issue_code", "rotate_code", "revoke_code"):
             return manage(db, me, data)
         scope = data.get("channel", "")
@@ -594,6 +694,11 @@ def dispatch(path, token, data):
             items = [dict(r) for r in rows]
             return JSONResponse(
                 {
+                    **(
+                        {"update_seq": update_plan(db, me)["seq"]}
+                        if data.get("updates") is True and op == "inbox"
+                        else {}
+                    ),
                     "messages": items[:50],
                     "server_time": int(time.time()),
                     "more": len(items) > 50,
@@ -858,6 +963,7 @@ def app(path):
                 raise ValueError
             event = asyncio.Event()
             listeners.setdefault(me, set()).add(event)
+            last_update = 0
             try:
                 await ws.send_json({"type": "ready", "me": me})
                 while True:
@@ -871,11 +977,15 @@ def app(path):
                             "action": "inbox",
                             "after": after,
                             "channels": data.get("channels") is True,
+                            "updates": data.get("updates") is True,
                         },
                     )
                     if result.status_code != 200:
                         return await ws.close(code=1008)
                     page = json.loads(result.body)
+                    if page.get("update_seq", 0) > last_update:
+                        last_update = page["update_seq"]
+                        await ws.send_json({"type": "update", "seq": last_update})
                     for msg in page["messages"]:
                         await ws.send_json({"type": "message", "message": msg})
                         if await receive() != {"ack": msg["id"]}:
@@ -933,6 +1043,13 @@ def app(path):
         if data.get("action") == "send":
             return error(400)
         result = await run_in_threadpool(dispatch, path, auth[7:], data)
+        if (
+            data.get("action") in ("notify_update", "set_update_policy")
+            and result.status_code == 200
+        ):
+            for events in listeners.values():
+                for event in events:
+                    event.set()
         if data.get("action") == "contacts" and result.status_code == 200:
             account = json.loads(result.body)
             account["dialogue"] = 1

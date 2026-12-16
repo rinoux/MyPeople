@@ -88,9 +88,12 @@ class Service:
 
 def upgrade(client, args, old):
     current = updates.state()
-    info = updates.latest(current)
+    plan = client.contacts().get("update")
+    info = updates.latest(current, plan)
     if not info:
         return old
+    if plan is not None:
+        info["update_seq"] = plan["seq"]
     candidate = updates.stage(info, current)
     updates.validate(candidate, current, info, client)
     new = Service(candidate, args)
@@ -138,10 +141,12 @@ def supervise(client, args):
                 ):
                     check = 0
                 connected = seen
-            if time.monotonic() >= check or trigger.exists():
+            notice = service.marker.with_suffix(".update")
+            if time.monotonic() >= check or trigger.exists() or notice.exists():
                 last_check = time.monotonic()
                 try:
                     trigger.unlink(missing_ok=True)
+                    notice.unlink(missing_ok=True)
                     active = upgrade(client, args, service)
                     if active != service:
                         retired.append(service.proc)

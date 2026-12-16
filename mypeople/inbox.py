@@ -11,7 +11,7 @@ from contextlib import closing
 from websockets.exceptions import WebSocketException
 
 
-def receive(client, db, wake=None, ready=None, stop=None):
+def receive(client, db, wake=None, ready=None, stop=None, update=None):
     # Replay the last local commit in case the previous ACK was lost.
     after = max(
         0, db.execute("select coalesce(max(id),0) from inbox").fetchone()[0] - 1
@@ -25,7 +25,16 @@ def receive(client, db, wake=None, ready=None, stop=None):
             )
 
     with client.socket() as socket:
-        socket.send(json.dumps({"action": "listen", "after": after, "channels": True}))
+        socket.send(
+            json.dumps(
+                {
+                    "action": "listen",
+                    "after": after,
+                    "channels": True,
+                    "updates": update is not None,
+                }
+            )
+        )
         if json.loads(socket.recv(timeout=10))["type"] != "ready":
             raise ValueError("Subscription rejected")
         if ready:
@@ -35,6 +44,8 @@ def receive(client, db, wake=None, ready=None, stop=None):
             frame = json.loads(socket.recv(timeout=65))
             if frame["type"] == "ping":
                 socket.send('{"type":"pong"}')
+            elif frame["type"] == "update" and update:
+                update()
             elif frame["type"] == "message":
                 msg = frame["message"]
                 save(msg)
@@ -76,7 +87,14 @@ def listen(client, path, wake, stop, marker):
         while not stop.is_set():
             started = time.monotonic()
             try:
-                receive(client, db, wake, marker.touch if marker else None, stop)
+                receive(
+                    client,
+                    db,
+                    wake,
+                    marker.touch if marker else None,
+                    stop,
+                    marker.with_suffix(".update").touch if marker else None,
+                )
             except OSError, WebSocketException, ValueError:
                 if time.monotonic() - started > 60:
                     delay = 1

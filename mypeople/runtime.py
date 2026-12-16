@@ -270,9 +270,9 @@ def timings(folder, started, ended):
     return values
 
 
-def select_engine(host, settings):
+def select_engine(host, settings, *, installed=None):
     failures = []
-    for engine in candidates(host, settings):
+    for engine in [installed] if installed is not None else candidates(host, settings):
         kind = engine["kind"]
         if kind != host or kind not in RUNTIMES:
             continue
@@ -326,8 +326,8 @@ def select_engine(host, settings):
     return None, failures
 
 
-def check_engine(host, settings):
-    engine, failures = select_engine(host, settings)
+def check_engine(host, settings, *, installed=None):
+    engine, failures = select_engine(host, settings, installed=installed)
     if not engine:
         reasons = {
             "authentication": "登录校验失败，请在本机重新登录",

@@ -46,6 +46,7 @@ class Updates(unittest.TestCase):
         source.mkdir(parents=True)
         (source / "SKILL.md").write_text("new")
         self.client = Mock(handle="a")
+        self.client.contacts.return_value = {}
         self.client.call.side_effect = lambda action, **data: data
 
     def manifest(self, version, permissions=1):
@@ -147,3 +148,26 @@ class Updates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "downgrade"):
             updates.check_install("0.2.5")
         self.assertEqual(updates.state(), self.old)
+
+    def test_managed_checks_only_exact_approved_version(self):
+        for v in [None, "0.3.0", "0.2.9"]:
+            self.assertIsNone(
+                updates.latest(self.old, {"mode": "managed", "version": v})
+            )
+        self.fetch.assert_not_called()
+        self.fetch.return_value = self.manifest("0.3.1")
+        plan = {"mode": "managed", "version": "0.3.1"}
+        self.assertEqual(updates.latest(self.old, plan)["version"], "0.3.1")
+        self.assertTrue(
+            self.fetch.call_args.args[0].endswith("/download/v0.3.1/update.json")
+        )
+        self.fetch.return_value = self.manifest("0.3.2")
+        with self.assertRaisesRegex(ValueError, "target"):
+            updates.latest(self.old, plan)
+        self.assertEqual(
+            updates.latest(self.old, {"mode": "auto", "version": None})["version"],
+            "0.3.2",
+        )
+        self.assertTrue(
+            self.fetch.call_args.args[0].endswith("/latest/download/update.json")
+        )

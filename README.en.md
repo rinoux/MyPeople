@@ -115,6 +115,8 @@ Online means the inbox is connected. Delivered means the recipient device stored
 
 ### Automatic updates
 
+The Hub defaults to automatic updates. Hub administrators can notify one channel or all members, or enable managed mode to allow only the approved version. The administrator’s client resolves and verifies the latest release. The Hub needs no GitHub access. Version 0.3.0 and 0.3.1 launchers require a one-time manual upgrade to support these policies.
+
 Install a trusted signed `MyPeople-Skill.zip` once per managed host. Older clients and regular builds from `tools/pack.py` need a manual upgrade to enroll. Each device shares one inbox engine, selected by the last installation.
 
 The inbox checks on startup, after reconnecting and roughly once an hour. It verifies the Ed25519 signature and package hash, tests the engine and connects the new listener before switching. Existing calls finish on their original processes. New calls use the new release. Credentials, channels, Hub settings and project scope stay in place. Reload your host if it caches instructions or tool definitions.

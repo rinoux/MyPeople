@@ -344,3 +344,109 @@ class HubTest(unittest.TestCase):
             ).json()["events"][-1]["state"],
             "answered",
         )
+
+    def enable_admin(self):
+        from mypeople.hub import create_channel
+
+        create_channel(self.db, "team", ["bob", "alice"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("insert into admins values('alice')")
+        return {
+            "action": "notify_update",
+            "channel": "team",
+            "version": "0.3.3",
+            "all_members": False,
+        }
+
+    def test_only_admin_can_select_explicit_targets(self):
+        notice = self.enable_admin()
+        self.assertEqual(self.post("bob", **notice).status_code, 403)
+        self.assertEqual(
+            self.post("bob", action="set_update_policy", mode="managed").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.post(
+                "bob", action="update_status", channel="", all_members=True
+            ).status_code,
+            403,
+        )
+        for extra in [
+            {"version": "latest"},
+            {"version": "../bad"},
+            {"url": "https://invalid"},
+            {"channel": ""},
+            {"all_members": True},
+            {"all_members": "false"},
+        ]:
+            self.assertEqual(self.post("alice", **(notice | extra)).status_code, 400)
+        self.assertEqual(
+            self.post("alice", **(notice | {"channel": "bad"})).status_code, 404
+        )
+        self.assertEqual(
+            self.post("bob", action="contacts").json()["update"],
+            {"mode": "auto", "seq": 0, "version": None},
+        )
+
+    def test_update_notice_survives_restart_without_entering_inbox(self):
+        notice = self.enable_admin()
+        with TestClient(app(self.db)) as self.client, self.socket("bob") as ws:
+            ws.send_json({"action": "listen", "updates": True})
+            self.assertEqual(ws.receive_json()["type"], "ready")
+            sent = self.post("alice", **notice).json()
+            self.assertEqual(sent["recipients"], 2)
+            self.assertEqual(ws.receive_json(), {"type": "update", "seq": sent["seq"]})
+            self.assertIsNone(
+                self.post("eve", action="contacts").json()["update"]["version"]
+            )
+            self.assertEqual(self.post("bob", action="inbox").json()["messages"], [])
+        self.client = TestClient(app(self.db))
+        latest = self.post(
+            "alice",
+            **(notice | {"version": "0.3.4", "channel": "", "all_members": True}),
+        ).json()
+        self.assertEqual(latest["recipients"], 3)
+        with self.socket("eve") as ws:
+            ws.send_json({"action": "listen", "updates": True})
+            self.assertEqual(ws.receive_json()["type"], "ready")
+            self.assertEqual(
+                ws.receive_json(), {"type": "update", "seq": latest["seq"]}
+            )
+        with self.socket("bob") as old:
+            old.send_json({"action": "listen"})
+            self.assertEqual(old.receive_json()["type"], "ready")
+            self.post("alice", **self.msg)
+            frame = old.receive_json()
+            self.assertEqual(frame["type"], "message")
+            old.send_json({"ack": frame["message"]["id"]})
+
+    def test_recheck_plan_when_registering_and_report_versions(self):
+        notice = self.enable_admin()
+        self.post("alice", action="set_update_policy", mode="managed")
+        seq = self.post("alice", **notice).json()["seq"]
+        reg = {
+            "action": "register",
+            "handle": "bob",
+            "skill_revision": "a" * 64,
+            "device_id": "b" * 32,
+            "skill_version": "0.3.3",
+            "update_seq": str(seq),
+        }
+        self.assertEqual(
+            self.post("bob", **(reg | {"skill_version": "0.3.4"})).status_code, 409
+        )
+        self.assertEqual(self.post("bob", **reg).json()["update_seq"], str(seq))
+        self.post("alice", **(notice | {"version": "0.3.4"}))
+        self.assertEqual(self.post("bob", **reg).status_code, 409)
+        status = self.post(
+            "alice", action="update_status", channel="team", all_members=False
+        ).json()
+        self.assertEqual(status["mode"], "managed")
+        self.assertEqual(
+            status["members"][-1],
+            {"handle": "bob", "target": "0.3.4", "versions": ["0.3.3"]},
+        )
+        self.post("alice", action="set_update_policy", mode="auto")
+        self.assertIsNone(
+            self.post("bob", action="contacts").json()["update"]["version"]
+        )

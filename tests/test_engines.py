@@ -24,6 +24,21 @@ class EngineTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
+    def test_upgrade_probes_saved_engine_without_discovery(self):
+        engine = {"kind": "agy", "exe": str(self.root / "agy"), "model": None}
+        with (
+            patch.dict(os.environ, PATH=""),
+            patch("mypeople.runtime.candidates", side_effect=AssertionError),
+            patch("subprocess.check_output", return_value=b"1.2.3") as probe,
+            patch("mypeople.runtime.run", return_value=True) as run_probe,
+            patch("mypeople.runtime.inspect_sources", return_value={}),
+        ):
+            self.assertIs(check_engine("agy", {}, installed=engine), engine)
+            self.assertEqual(probe.call_args.args[0], [engine["exe"], "--version"])
+            run_probe.assert_called_once_with(engine, {})
+            with self.assertRaises(ValueError):
+                check_engine("claude", {}, installed=engine)
+
     def test_failed_check_stops_without_prompt_or_fallback(self):
         for errors, reason in [
             ([], "未找到"),
@@ -39,7 +54,7 @@ class EngineTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, reason),
             ):
                 check_engine("codex", {})
-            select.assert_called_once_with("codex", {})
+            select.assert_called_once_with("codex", {}, installed=None)
 
     def test_noninteractive_failure_stops_before_registration_and_activation(self):
         from io import StringIO

@@ -113,13 +113,34 @@ def fetch(url, limit):
         return bytes(data)
 
 
-def latest(current):
-    envelope = json.loads(fetch(f"{RELEASES}/latest/download/update.json", 4096))
+def manifest(version=None):
+    path = "latest/download"
+    if version is not None:
+        numeric(version)
+        path = f"download/v{version}"
+    envelope = json.loads(fetch(f"{RELEASES}/{path}/update.json", 4096))
     payload = envelope["payload"].encode()
     Ed25519PublicKey.from_public_bytes(bytes.fromhex(PUBLIC_KEY)).verify(
         bytes.fromhex(envelope["signature"]), payload
     )
     info = json.loads(payload)
+    numeric(info["version"])
+    if version is not None and info["version"] != version:
+        raise ValueError("Release target mismatch")
+    return info
+
+
+def latest(current, plan=None):
+    target = None
+    if plan is not None:
+        if plan["mode"] not in ("auto", "managed"):
+            raise ValueError("Unknown update mode")
+        target = plan["version"]
+        if target and numeric(target) <= numeric(current["version"]):
+            target = None
+        if plan["mode"] == "managed" and not target:
+            return None
+    info = manifest(target)
     if numeric(info["version"]) <= numeric(current["version"]):
         return None
     if info["permissions"] != PERMISSIONS:
@@ -210,6 +231,8 @@ def activate(candidate, current, info, client, ready, start):
                 "skill_version": new["version"],
                 "skill_revision": digest,
             }
+            if "update_seq" in info:
+                registration["update_seq"] = str(info["update_seq"])
             registering = True
             if (
                 not ready()
@@ -227,6 +250,7 @@ def activate(candidate, current, info, client, ready, start):
                     dest.rename(Path(tmp) / (backup.name + "-failed"))
                 backup.rename(dest)
             if registering:
+                registration.pop("update_seq", None)
                 registration.update(
                     skill_version=current["version"],
                     skill_revision=current["hosts"][current["engine"]],
@@ -243,4 +267,5 @@ if __name__ == "__main__":
     expected, key, host, config = sys.argv[1:]
     if SKILL_VERSION != expected or key != PUBLIC_KEY:
         raise SystemExit("Package identity mismatch")
-    check_engine(host, json.loads(Path(config).read_text()))
+    engine = Path(config).with_suffix("").with_suffix(".engine.json")
+    check_engine(host, {}, installed=json.loads(engine.read_text()))
