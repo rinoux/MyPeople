@@ -11,7 +11,7 @@ from contextlib import closing
 from websockets.exceptions import WebSocketException
 
 
-def receive(client, db, wake=None):
+def receive(client, db, wake=None, ready=None, stop=None):
     # Replay the last local commit in case the previous ACK was lost.
     after = max(
         0, db.execute("select coalesce(max(id),0) from inbox").fetchone()[0] - 1
@@ -28,8 +28,10 @@ def receive(client, db, wake=None):
         socket.send(json.dumps({"action": "listen", "after": after, "channels": True}))
         if json.loads(socket.recv(timeout=10))["type"] != "ready":
             raise ValueError("Subscription rejected")
+        if ready:
+            ready()
         print("MyPeople connected", file=sys.stderr, flush=True)
-        while True:
+        while not stop or not stop.is_set():
             frame = json.loads(socket.recv(timeout=65))
             if frame["type"] == "ping":
                 socket.send('{"type":"pong"}')
@@ -41,21 +43,40 @@ def receive(client, db, wake=None):
                 socket.send(json.dumps({"ack": msg["id"]}))
 
 
-def daemon(client, path):
+def daemon(client, path, marker=None):
     os.umask(0o077)
+    from .responder import run
+
     with closing(sqlite3.connect(path)) as db:
         db.execute(
             "create table if not exists inbox(id integer primary key, payload text)"
         )
-        from .responder import run
+    wake = threading.Event()
+    stop = threading.Event()
+    receiver = threading.Thread(
+        target=listen, args=(client, path, wake, stop, marker), daemon=True
+    )
+    receiver.start()
+    if marker:
+        if sys.stdin.readline() != "start\n":
+            return
 
-        wake = threading.Event()
-        threading.Thread(target=run, args=(client, path, wake), daemon=True).start()
+        def drain():
+            sys.stdin.read()
+            stop.set()
+            wake.set()
+
+        threading.Thread(target=drain, daemon=True).start()
+    run(client, path, wake, stop)
+
+
+def listen(client, path, wake, stop, marker):
+    with closing(sqlite3.connect(path)) as db:
         delay = 1
-        while True:
+        while not stop.is_set():
             started = time.monotonic()
             try:
-                receive(client, db, wake)
+                receive(client, db, wake, marker.touch if marker else None, stop)
             except OSError, WebSocketException, ValueError:
                 if time.monotonic() - started > 60:
                     delay = 1
@@ -64,5 +85,5 @@ def daemon(client, path):
                     file=sys.stderr,
                     flush=True,
                 )
-                time.sleep(delay)
+                stop.wait(delay)
                 delay = min(60, delay * 2)

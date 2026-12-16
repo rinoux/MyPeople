@@ -8,22 +8,7 @@ import subprocess
 from pathlib import Path
 
 
-def main():
-    os.umask(0o077)
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "host", choices=("codex", "claude", "agy", "workbuddy", "dsh", "orca")
-    )
-    parser.add_argument("--via", choices=("codex", "claude", "agy", "workbuddy", "dsh"))
-    parser.add_argument("--project", action="append", default=[])
-    parser.add_argument("--url")
-    parser.add_argument("--ca", type=Path)
-    parser.add_argument("--invite", type=Path)
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
-    package = root / "scripts/client"
-    if not package.exists():
-        package = root.parents[2]
+def prepare(root, package, uv):
     files = {Path(f): package / f for f in ("pyproject.toml", "uv.lock")}
     files.update(
         {Path("mypeople") / p.name: p for p in (package / "mypeople").glob("*.py")}
@@ -56,7 +41,7 @@ def main():
         else:
             shutil.copyfile(source, dest)
     subprocess.run(
-        ["uv", "sync", "--frozen", "--no-dev", "--python", "3.14"],
+        [uv, "sync", "--frozen", "--no-dev", "--python", "3.14"],
         cwd=release,
         check=True,
         stdin=subprocess.DEVNULL,
@@ -66,6 +51,26 @@ def main():
         if os.name == "nt"
         else ".venv/bin/mypeople-skill"
     )
+    return tool
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "host", choices=("codex", "claude", "agy", "workbuddy", "dsh", "orca")
+    )
+    parser.add_argument("--via", choices=("codex", "claude", "agy", "workbuddy", "dsh"))
+    parser.add_argument("--project", action="append", default=[])
+    parser.add_argument("--url")
+    parser.add_argument("--ca", type=Path)
+    parser.add_argument("--invite", type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    package = root / "scripts/client"
+    if not package.exists():
+        package = root.parents[2]
+    tool = prepare(root, package, "uv")
     command = [str(tool), "install", "--host", args.host]
     if args.via:
         command.extend(["--via", args.via])
@@ -76,7 +81,9 @@ def main():
             command.extend([flag, str(path.resolve(strict=True))])
     for project in args.project:
         command.extend(["--project", project])
-    raise SystemExit(subprocess.run(command, cwd=release, check=False).returncode)
+    raise SystemExit(
+        subprocess.run(command, cwd=tool.parents[2], check=False).returncode
+    )
 
 
 if __name__ == "__main__":

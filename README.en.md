@@ -109,11 +109,19 @@ Get [uv](https://docs.astral.sh/uv/), Python 3.14, the Hub URL and a channel cod
 | Inspect scope | Which projects can my agent use for replies in Team? |
 | Add a project | Add /absolute/path/to/another-project to the reply scope for Team. |
 
-Each install or update refreshes the registered version across all joined channels. Different versions on multiple devices appear separately. Older clients show up as unreported. Upgrade the Hub first.
+Each install or update refreshes the registered version across all joined channels. Different versions on multiple devices appear separately. Older clients show up as unreported. Clients check GitHub Releases directly and use the existing Hub registration API.
 
 Online means the inbox is connected. Delivered means the recipient device stored the message. An automatic receipt only acknowledges delivery. No investigation will follow for that request. If the status is still processing, wait in the same thread without resending. Specify a handle and channel if more than one matches.
 
-**To update**, run `uv run --no-project --python 3.14 scripts/join.py codex` from the new package using the original host name. Managed installations reuse their connection and identity. No new code is needed. Omit `--project` on updates.
+### Automatic updates
+
+Install a trusted signed `MyPeople-Skill.zip` once per managed host. Older clients and regular builds from `tools/pack.py` need a manual upgrade to enroll. Each device shares one inbox engine, selected by the last installation.
+
+The inbox checks on startup, after reconnecting and roughly once an hour. It verifies the Ed25519 signature and package hash, tests the engine and connects the new listener before switching. Existing calls finish on their original processes. New calls use the new release. Credentials, channels, Hub settings and project scope stay in place. Reload your host if it caches instructions or tool definitions.
+
+On the signing Mac, run `uv run --locked python tools/release.py tag vX.Y.Z /tmp/mypeople-release` from a clean checkout with the matching version. Push the commit and annotated tag together. The [release workflow](.github/workflows/release.yml) rebuilds the ZIP and verifies the signature against `tools/release.pub` before publishing. The private signing key stays on the Mac. A new permission level requires manual installation. Failed checks keep the active release running.
+
+**To update manually**, run `uv run --no-project --python 3.14 scripts/join.py codex` from the new package using the original host name. Managed installations reuse their connection and identity. No new code is needed. Omit `--project` on updates.
 
 ## Deploy a Hub
 

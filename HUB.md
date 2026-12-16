@@ -165,3 +165,15 @@ Hub 将首问和每轮追问各自的事件保存在 events 表，独立于聊�
 每台收信设备有两个调查线程。任务在 SQLite 中原子领取，领取后 33 分钟内不重复领取，覆盖 30 分钟调查和清理、回传时间。新消息到达时唤醒线程，空闲时每五秒检查待重试任务。收信端日志输出消息编号、阶段、耗时和错误类别，避免记录问题或答复正文。最近一次调查的 timing_ms 中，investigation 是调查总时长；search_history 包含 native_hits 和各来源同步，不能重复相加。before_tools 和 after_tools 包含模型、进程启动或退出等开销。
 
 后台每 60 秒检查已建立的授权索引。首次查找或索引超过五分钟未刷新时会在查询中同步。返回的 indexed_at 表示各来源最近扫描的 Unix 时间。最近一次调查的 .engine.last.json 可用于排查。direct=true 表示直接在原分支核验，reused=true 也可能只复用了会话定位。snapshot_expansions 记录快照补查次数。
+
+## 客户端签名发布
+
+GitHub Releases 分发通用客户端。Hub 继续提供消息和版本登记服务。发布流程只打包程序、锁文件和通用 Skill，不包含私有 Hub 地址、证书或用户配置。
+
+1. 发布管理员在可信 Mac 上保管 32 字节 Ed25519 原始私钥种子，路径为 `~/.config/mypeople-release/signing.key`，权限为 0600。只将对应的十六进制公钥提交到 `tools/release.pub`。私钥应独立加密备份，不上传 GitHub。
+2. 改动 `pyproject.toml` 版本并同步 `uv.lock`，不得复用已发布版本号。扩大权限时同时递增 `mypeople/release_key.py` 的 `PERMISSIONS`，并在发布说明中列出变化。这是发布者声明，客户端不会分析任意代码的权限。发布公钥轮换也需手动安装。
+3. 提交改动并确认工作区干净。在仓库根目录执行 `uv run --locked python tools/release.py tag vX.Y.Z /tmp/mypeople-release`，以实际版本号替换占位符。脚本构建通用包，在附注标签里写入版本、提交、权限级别、包摘要和签名。执行 `uv run --locked python tools/release.py verify vX.Y.Z /tmp/mypeople-verify` 复核，再执行 `git push --atomic origin HEAD:main refs/tags/vX.Y.Z`。GitHub Actions 测试、重新打包并验签，成功后发布 `MyPeople-Skill.zip` 和 `update.json`。普通推送不发版。首次安装需独立确认分发渠道可信，客户端以后以首次安装的公钥为信任根。
+4. 旧用户需在各宿主手动装一次签名包。保留现有 Hub 地址和证书，更新时不要重传项目范围。普通源码包没有公钥，适合手动部署。自建分发需更换 `mypeople/updates.py` 中的仓库地址并使用自己的密钥。
+5. 签名版登录收信进程启动时检查，之后间隔 60–66 分钟。重连时距上次检查至少五分钟才额外检查。用已配置的 MyPeopleLink 启动命令追加 `--check-update` 可通知运行中的进程立即检查。每个新版会在隔离目录执行 uv 冻结安装并对当前引擎运行样本自检，可能消耗模型额度。
+
+收到更新后先验证签名和版本，再按签名中的版本下载固定地址的 ZIP 并校验 SHA-256。服务启动和切换期间，原进程保留，直到新版接通 Hub、宿主文件替换和版本登记成功。旧任务完成后退出。已修改的宿主文件、校验失败或权限级别变化会阻止更新。检查收信日志中的 `MyPeople updated` 或 `MyPeople update deferred`，用 contacts 回查版本。切换中的异常会尝试恢复 Skill 和登记版本。若发布后发现业务缺陷，发布版本号更高的修正版。保留安装器、启动入口和已有版本目录，勿手动清除正在使用的环境。

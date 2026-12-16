@@ -284,22 +284,31 @@ def refresh(path):
             print("Index refresh:", type(exc).__name__, file=sys.stderr, flush=True)
 
 
-def run(client, path, wake):
+def run(client, path, wake, stop):
     threading.Thread(
         target=manager.reap, args=(path.with_suffix(".auto.json"),), daemon=True
     ).start()
     threading.Thread(target=refresh, args=(path,), daemon=True).start()
-    threading.Thread(target=worker, args=(client, path, wake), daemon=True).start()
-    worker(client, path, wake)
+    second = threading.Thread(
+        target=worker, args=(client, path, wake, stop), daemon=True
+    )
+    second.start()
+    worker(client, path, wake, stop)
+    second.join()
+    with manager.lock:
+        idle = list(manager.idle.values())
+        manager.idle.clear()
+    for item in idle:
+        item.close()
 
 
-def worker(client, path, wake):
+def worker(client, path, wake, stop):
     config = path.with_suffix(".auto.json")
     with closing(sqlite3.connect(path, timeout=20)) as db:
         db.execute(
             "create table if not exists jobs(id integer primary key,answer text,done integer,attempts integer,retry integer)"
         )
-        while True:
+        while not stop.is_set():
             try:
                 if process(client, db, config):
                     continue

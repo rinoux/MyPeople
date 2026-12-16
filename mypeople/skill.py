@@ -16,6 +16,7 @@ from uuid import uuid4
 from .link import SKILL_VERSION, Link
 from .onboard import HOSTS, autostart, configure, previous_connection, write
 from .reply_policy import cursor, initialize_defaults, validate_roots
+from .updates import check_install, enroll
 
 SOURCE = Path(__file__).resolve().parents[1] / ".agents/skills/mypeople"
 FILES = ("SKILL.md", "agents/openai.yaml")
@@ -44,6 +45,7 @@ def install(args):
     ca = args.ca or (Path(old["--ca"]) if "--ca" in old else None)
     roots = validate_roots(getattr(args, "project", []))
     if host:
+        check_install(SKILL_VERSION)
         exe = Path(sys.executable).parent / (
             "mypeople-link.exe" if os.name == "nt" else "mypeople-link"
         )
@@ -235,6 +237,7 @@ def finish(host, params, client, handle, engine):
         if json.loads(ws.recv(timeout=10)) != {"type": "ready", "me": handle}:
             raise ValueError("Subscription failed")
     write(client.inbox_path.with_suffix(".engine.json"), json.dumps(engine).encode())
+    enroll(host, SKILL_VERSION)
     configure(host, params)
     autostart(params)
 

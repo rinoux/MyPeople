@@ -1,0 +1,149 @@
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from mypeople import launcher, updates
+
+
+class Updates(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(folder)))
+        self.key = Ed25519PrivateKey.generate()
+        self.enterContext(
+            patch.object(
+                updates, "PUBLIC_KEY", self.key.public_key().public_bytes_raw().hex()
+            )
+        )
+        self.fetch = self.enterContext(patch.object(updates, "fetch"))
+        self.home = updates.home()
+        self.home.mkdir()
+        (self.home / "device-id").write_text("a" * 32)
+        hosts = {}
+        for name in ["agy", "codex"]:
+            path = updates.destination(name)
+            path.mkdir(parents=True)
+            (path / "SKILL.md").write_text("old")
+            hosts[name] = updates.revision(path)
+        self.old = {
+            "version": "0.3.0",
+            "release": "a" * 20,
+            "engine": "codex",
+            "hosts": hosts,
+            "key": updates.PUBLIC_KEY,
+        }
+        (self.home / "current.json").write_text(json.dumps(self.old))
+        self.new = updates.release("b" * 20)
+        source = self.new / ".agents/skills/mypeople"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("new")
+        self.client = Mock(handle="a")
+        self.client.call.side_effect = lambda action, **data: data
+
+    def manifest(self, version, permissions=1):
+        raw = json.dumps({"version": version, "permissions": permissions}).encode()
+        return json.dumps(
+            {"payload": raw.decode(), "signature": self.key.sign(raw).hex()}
+        ).encode()
+
+    def test_only_new_signed_compatible_versions(self):
+        for v in ["0.2.9", "0.3.0"]:
+            self.fetch.return_value = self.manifest(v)
+            self.assertIsNone(updates.latest(self.old))
+        self.fetch.return_value = self.manifest("0.3.10")
+        self.assertEqual(updates.latest(self.old)["version"], "0.3.10")
+        self.fetch.return_value = self.manifest("0.3.1").replace(b"0.3.1", b"0.3.2")
+        with self.assertRaises(InvalidSignature):
+            updates.latest(self.old)
+        self.fetch.return_value = self.manifest("0.3.1", 2)
+        with self.assertRaisesRegex(PermissionError, "approval"):
+            updates.latest(self.old)
+
+    def test_archive_verified_before_install(self):
+        contents = io.BytesIO()
+        with ZipFile(contents, "w") as zipfile:
+            zipfile.writestr("mypeople/../other", "test")
+        self.fetch.return_value = contents.getvalue()
+        info = {"version": "0.3.1", "sha256": "0" * 64}
+        with self.assertRaisesRegex(ValueError, "digest"):
+            updates.stage(info, self.old)
+        info["sha256"] = hashlib.sha256(contents.getvalue()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "path"):
+            updates.stage(info, self.old)
+
+    def switch(self, start):
+        return updates.activate(
+            self.new, self.old, {"version": "0.3.1"}, self.client, lambda: True, start
+        )
+
+    def test_switches_all_hosts_and_routes_new_calls(self):
+        start = Mock()
+        self.switch(start)
+        start.assert_called_once()
+        self.assertEqual(launcher.target(), self.new)
+        self.assertEqual(updates.state()["previous"], self.old["release"])
+        for host in self.old["hosts"]:
+            self.assertEqual(
+                (updates.destination(host) / "SKILL.md").read_text(), "new"
+            )
+        self.assertEqual(self.client.call.call_args.kwargs["skill_version"], "0.3.1")
+
+    def test_start_failure_restores_skills_pointer_and_hub_version(self):
+        with self.assertRaises(BrokenPipeError):
+            self.switch(Mock(side_effect=BrokenPipeError))
+        self.assertEqual(updates.state(), self.old)
+        for host in self.old["hosts"]:
+            self.assertEqual(
+                (updates.destination(host) / "SKILL.md").read_text(), "old"
+            )
+        self.assertEqual(self.client.call.call_args.kwargs["skill_version"], "0.3.0")
+
+    def test_preserves_user_changes_and_prevents_partial_updates(self):
+        path = updates.destination("codex") / "SKILL.md"
+        path.write_text("personal")
+        with self.assertRaisesRegex(ValueError, "Modified"):
+            self.switch(Mock())
+        self.assertEqual(path.read_text(), "personal")
+        self.assertEqual((updates.destination("agy") / "SKILL.md").read_text(), "old")
+        self.client.call.assert_not_called()
+        self.assertEqual(updates.state(), self.old)
+
+    def test_failed_self_check_keeps_the_running_listener(self):
+        old = Mock()
+        with (
+            patch.object(updates, "latest", return_value={"version": "0.3.1"}),
+            patch.object(updates, "stage", return_value=self.new),
+            patch.object(updates, "validate", side_effect=ValueError("self check")),
+            patch.object(launcher, "Service") as service,
+            self.assertRaisesRegex(ValueError, "self check"),
+        ):
+            launcher.upgrade(self.client, ["--daemon"], old)
+        old.drain.assert_not_called()
+        service.assert_not_called()
+        self.assertEqual(updates.state(), self.old)
+
+    def test_unavailable_feed_and_wrong_signer_leave_old_version(self):
+        old = Mock()
+        self.fetch.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            launcher.upgrade(self.client, [], old)
+        self.fetch.side_effect = None
+        self.key = Ed25519PrivateKey.generate()
+        self.fetch.return_value = self.manifest("0.3.1")
+        with self.assertRaises(InvalidSignature):
+            launcher.upgrade(self.client, [], old)
+        old.drain.assert_not_called()
+        self.assertEqual(updates.state(), self.old)
+
+    def test_manual_downgrade_blocked_before_install(self):
+        with self.assertRaisesRegex(ValueError, "downgrade"):
+            updates.check_install("0.2.5")
+        self.assertEqual(updates.state(), self.old)
