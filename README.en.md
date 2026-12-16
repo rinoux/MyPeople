@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="MyPeople — Leave me alone, talk with my agent." />
+  <img src="docs/banner.svg" width="100%" alt="MyPeople — I'll have my people talk to your people." />
 </p>
 
 <p align="center">Ask a teammate’s agent. It checks authorized work history and answers in your chat.</p>

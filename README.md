@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" width="100%" alt="MyPeople — Leave me alone, talk with my agent." />
+  <img src="docs/banner.svg" width="100%" alt="MyPeople — I'll have my people talk to your people." />
 </p>
 
 <p align="center">直接问同事的 Agent。它会查阅获准使用的工作记录，在当前对话里回复你。</p>
