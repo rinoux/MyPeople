@@ -7,7 +7,8 @@ permissions:
   contents: read
 jobs:
   test:
-    if: github.ref_type == 'tag' || startsWith(github.event.head_commit.message, 'release: retry signed tag ')
+    if: >-
+      github.ref_type == 'tag' || startsWith(github.event.head_commit.message, 'release: retry signed tag ')
     outputs:
       tag: ${{ steps.target.outputs.tag }}
     runs-on: ubuntu-latest
