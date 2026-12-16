@@ -1,33 +1,52 @@
 name: Publish signed Skill
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v*.*.*']
+    branches: [main]
 permissions:
   contents: read
 jobs:
   test:
+    if: github.ref_type == 'tag' || startsWith(github.event.head_commit.message, 'release: retry signed tag ')
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
+      - id: target
+        env:
+          SUBJECT: ${{ github.event.head_commit.message }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            tag="${SUBJECT%%$'\n'*}"
+            tag="${tag#release: retry signed tag }"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git checkout --detach "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.14
       - run: uv run --frozen python -m unittest discover -s tests
   publish:
     needs: test
+    env:
+      RELEASE_TAG: ${{ needs.test.outputs.tag }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.test.outputs.tag }}
           persist-credentials: false
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --python 3.14 --no-dev
-      - run: .venv/bin/python tools/release.py verify "$GITHUB_REF_NAME" dist
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/MyPeople-Skill.zip dist/update.json
+      - run: .venv/bin/python tools/release.py verify "$RELEASE_TAG" dist
+      - run: gh release create "$RELEASE_TAG" --verify-tag --generate-notes dist/MyPeople-Skill.zip dist/update.json
         env:
           GH_TOKEN: ${{ github.token }}
