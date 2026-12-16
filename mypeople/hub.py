@@ -847,14 +847,20 @@ def send_message(db, me, data, thread, scope, image_peers):
     turn_no = 1
     if kind in ("ask", "followup") and len(body) > MAX_QUESTION:
         return error(400)
-    if prior is not None:
+    if thread:
         last = db.execute(
             """select id,recipient,kind,round_no,created from messages left join dialogue on mid=id
             where thread=? order by id desc limit 1""",
             (thread,),
         ).fetchone()
-        if not last:
+        # Legacy responders may answer an open question, but notes cannot interrupt it.
+        if (
+            kind is None
+            and last["kind"] is not None
+            and (last["recipient"] != me or last["kind"] not in ("ask", "followup"))
+        ):
             return error(409)
+    if prior is not None:
         age = int(time.time()) - last["created"]
         turn_no = advance(last, prior, me, kind, age)
         if turn_no is None:

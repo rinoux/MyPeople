@@ -25,7 +25,7 @@ async def call(entry, tool, image):
         args = json.load(sys.stdin)
         if image:
             if (
-                tool not in ("ask_contact", "continue_contact", "send", "reply")
+                tool not in ("ask_contact", "continue_contact")
                 or image.is_symlink()
                 or not image.is_file()
                 or image.suffix.lower() not in (".png", ".jpg", ".jpeg")

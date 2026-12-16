@@ -102,9 +102,21 @@ class TestDialogue(unittest.TestCase):
         c = self.send("bob", "clarify", "哪个项目？", self.q)
         with patch("mypeople.hub.time.time", return_value=9999999999):
             self.send("alice", "followup", "项目一", c, 409)
-        m = self.send("bob", None, "手工回复")
+        self.send("bob", None, "普通留言", status=409)
+        self.send("alice", "followup", "项目三", c)
+
+    def test_notes_cannot_interrupt_normal_followups(self):
+        self.send("alice", None, "补充", status=409)
+        first = self.send("bob", "answer", "已开测", self.q)
+        self.send("alice", None, "进展如何？", status=409)
+        second = self.send("alice", "followup", "进展如何？", first)
+        answer = self.send("bob", "answer", "完成一半", second)
+        third = self.send("alice", "followup", "剩下哪些？", answer)
+        self.send("bob", "answer", "兼容性测试", third)
+
+    def test_legacy_answer_does_not_start_another_question(self):
+        m = self.send("bob", None, "旧版答复")
         self.send("alice", "followup", "项目二", m, 409)
-        self.send("alice", "followup", "项目三", c, 409)
 
     def test_responder_context_and_revocation(self):
         self.send("bob", "clarify", "哪个项目？", self.q)

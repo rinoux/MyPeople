@@ -243,6 +243,9 @@ class TestReply(unittest.TestCase):
             patch("mypeople.link.FastMCP") as server,
         ):
             main()
+        exposed = [call.args[0] for call in server.return_value.add_tool.call_args_list]
+        self.assertNotIn(self.client.send, exposed)
+        self.assertNotIn(self.client.reply, exposed)
         tools = {
             fn.__name__: fn
             for (fn,), _ in server.return_value.add_tool.call_args_list
