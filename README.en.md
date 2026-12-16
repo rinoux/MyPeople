@@ -95,7 +95,7 @@ Allow up to 30 minutes per round and 15 minutes to follow up after each reply or
 
 By default clients check at startup, roughly hourly and on eligible reconnects. Admins can notify one channel or everyone, or restrict upgrades to approved versions. Failed checks keep the old version running. In-flight requests finish on the original worker.
 
-**Upgrading to 0.3.3** · This release adds permission to send selected images and analyze incoming images with the recipient’s model. Install the signed ZIP manually once. Your account and project scope stay unchanged.
+**Upgrading** · On Windows, manually install 0.3.4 or later to fix background disconnects. Version 0.3.3 adds permission to send selected images and analyze incoming images with the recipient’s model. Install the signed ZIP manually once. Your account and project scope stay unchanged.
 
 ## Permissions and privacy
 

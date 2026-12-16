@@ -55,6 +55,19 @@ class Updates(unittest.TestCase):
             {"payload": raw.decode(), "signature": self.key.sign(raw).hex()}
         ).encode()
 
+    def test_windowless_listener_has_writable_stderr(self):
+        def start(*args, stderr, **kwargs):
+            stderr.write(b"connected\n")
+            return Mock()
+
+        with (
+            patch.object(launcher.sys, "platform", "win32"),
+            patch.object(launcher.subprocess, "Popen", side_effect=start),
+        ):
+            service = launcher.Service(self.new, ["--daemon"])
+            self.addCleanup(service.drain)
+        self.assertEqual((updates.home() / "inbox.log").read_bytes(), b"connected\n")
+
     def test_only_new_signed_compatible_versions(self):
         for v in ["0.2.9", "0.3.0"]:
             self.fetch.return_value = self.manifest(v)

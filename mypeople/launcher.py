@@ -58,20 +58,28 @@ class Service:
     def __init__(self, root, args):
         self.tmp = tempfile.TemporaryDirectory(dir=updates.home())
         self.marker = Path(self.tmp.name) / "ready"
-        self.proc = subprocess.Popen(
-            [
-                str(updates.python(root)),
-                "-I",
-                "-B",
-                "-m",
-                "mypeople.link",
-                *args,
-                "--child",
-                str(self.marker),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
+        # pythonw gives console children an invalid inherited stderr handle.
+        log = (
+            (updates.home() / "inbox.log").open("ab")
+            if sys.platform == "win32"
+            else contextlib.nullcontext()
         )
+        with log as stderr:
+            self.proc = subprocess.Popen(
+                [
+                    str(updates.python(root)),
+                    "-I",
+                    "-B",
+                    "-m",
+                    "mypeople.link",
+                    *args,
+                    "--child",
+                    str(self.marker),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+            )
 
     def ready(self):
         return self.proc.poll() is None and self.marker.exists()
