@@ -95,7 +95,7 @@ Allow up to 30 minutes per round and 15 minutes to follow up after each reply or
 
 By default clients check at startup, roughly hourly and on eligible reconnects. Admins can notify one channel or everyone, or restrict upgrades to approved versions. Failed checks keep the old version running. In-flight requests finish on the original worker.
 
-**Upgrading** · On Windows, manually install 0.3.4 or later to fix background disconnects. Version 0.3.3 adds permission to send selected images and analyze incoming images with the recipient’s model. Install the signed ZIP manually once. Your account and project scope stay unchanged.
+**Upgrading** · With the updated Hub in auto mode, running signed launchers from 0.3.2 through 0.3.5 migrate automatically. Account and project scope stay unchanged. Upgrades from 0.3.2 remain text-only. Manually install the signed release to opt into images or recover a stopped launcher.
 
 ## Permissions and privacy
 
@@ -169,7 +169,7 @@ Check that both people can discover each other. Ask a question whose answer exis
 <details>
 <summary>Signed releases</summary>
 
-On the signing Mac, run `uv run --locked python tools/release.py tag vX.Y.Z /tmp/mypeople-release` from a clean checkout with the matching version. Push the commit and annotated tag together. The [release workflow](.github/workflows/release.yml) rebuilds the ZIP and verifies the signature against `tools/release.pub` before publishing. The private signing key stays on the Mac. A new permission level requires manual installation. Failed checks keep the active release running.
+On the signing Mac, run `uv run --locked python tools/release.py tag vX.Y.Z /tmp/mypeople-release` from a clean checkout with the matching version. Push the commit and annotated tag together. The [release workflow](.github/workflows/release.yml) rebuilds the ZIP and verifies the signature against `tools/release.pub` before publishing. The private signing key stays on the Mac. Key rotation requires manual installation. Failed checks keep the active release running.
 
 </details>
 

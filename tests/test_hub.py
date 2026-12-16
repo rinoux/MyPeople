@@ -420,6 +420,39 @@ class HubTest(unittest.TestCase):
             self.assertEqual(frame["type"], "message")
             old.send_json({"ack": frame["message"]["id"]})
 
+    def test_legacy_routes_only_in_automatic_mode(self):
+        self.enable_admin()
+        for version, bridge in [
+            ("0.3.2", "0.3.6"),
+            ("0.3.5", "0.3.7"),
+            ("0.3.7", None),
+        ]:
+            result = self.post(
+                "bob",
+                action="register",
+                handle="bob",
+                skill_revision="a" * 64,
+                device_id="b" * 32,
+                skill_version=version,
+            )
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(
+                self.post("bob", action="contacts").json()["update"]["version"], bridge
+            )
+            self.assertIsNone(
+                self.post("bob", action="contacts", updater=2).json()["update"][
+                    "version"
+                ]
+            )
+
+        self.assertEqual(
+            self.post("bob", action="contacts").json()["update"]["mode"], "managed"
+        )
+        self.assertEqual(
+            self.post("bob", action="contacts", updater=2).json()["update"]["mode"],
+            "auto",
+        )
+
     def test_recheck_plan_when_registering_and_report_versions(self):
         notice = self.enable_admin()
         self.post("alice", action="set_update_policy", mode="managed")
@@ -448,5 +481,5 @@ class HubTest(unittest.TestCase):
         )
         self.post("alice", action="set_update_policy", mode="auto")
         self.assertIsNone(
-            self.post("bob", action="contacts").json()["update"]["version"]
+            self.post("bob", action="contacts", updater=2).json()["update"]["version"]
         )

@@ -176,12 +176,12 @@ Agent、历史 MCP 和快照子进程继承 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY
 GitHub Releases 分发通用客户端。Hub 继续提供消息和版本登记服务。发布流程只打包程序、锁文件和通用 Skill，不包含私有 Hub 地址、证书或用户配置。
 
 1. 发布管理员在可信 Mac 上保管 32 字节 Ed25519 原始私钥种子，路径为 `~/.config/mypeople-release/signing.key`，权限为 0600。只将对应的十六进制公钥提交到 `tools/release.pub`。私钥应独立加密备份，不上传 GitHub。
-2. 改动 `pyproject.toml` 版本并同步 `uv.lock`，不得复用已发布版本号。扩大权限时同时递增 `mypeople/release_key.py` 的 `PERMISSIONS`，并在发布说明中列出变化。这是发布者声明，客户端不会分析任意代码的权限。发布公钥轮换也需手动安装。
-3. 提交改动并确认工作区干净。在仓库根目录执行 `uv run --locked python tools/release.py tag vX.Y.Z /tmp/mypeople-release`，以实际版本号替换占位符。脚本构建通用包，在附注标签里写入版本、提交、权限级别、包摘要和签名。执行 `uv run --locked python tools/release.py verify vX.Y.Z /tmp/mypeople-verify` 复核，再执行 `git push --atomic origin HEAD:main refs/tags/vX.Y.Z`。GitHub Actions 测试、重新打包并验签，成功后发布 `MyPeople-Skill.zip` 和 `update.json`。普通推送不发版。若标签已存在但工作流没有启动，向 main 推送标题为 `release: retry signed tag vX.Y.Z` 的提交可重试。重试只检出已签名标签，不能用它替换已发布的资产。首次安装需独立确认分发渠道可信，客户端以后以首次安装的公钥为信任根。
+2. 改动 `pyproject.toml` 版本并同步 `uv.lock`，不得复用已发布版本号。发布公钥轮换也需手动安装。
+3. 提交改动并确认工作区干净。在仓库根目录执行 `uv run --locked python tools/release.py tag vX.Y.Z /tmp/mypeople-release`，以实际版本号替换占位符。脚本构建通用包，在附注标签里写入版本、提交、包摘要和签名。执行 `uv run --locked python tools/release.py verify vX.Y.Z /tmp/mypeople-verify` 复核，再执行 `git push --atomic origin HEAD:main refs/tags/vX.Y.Z`。GitHub Actions 测试、重新打包并验签，成功后发布 `MyPeople-Skill.zip` 和 `update.json`。普通推送不发版。若标签已存在但工作流没有启动，向 main 推送标题为 `release: retry signed tag vX.Y.Z` 的提交可重试。重试只检出已签名标签，不能用它替换已发布的资产。首次安装需独立确认分发渠道可信，客户端以后以首次安装的公钥为信任根。
 4. 旧用户需在各宿主手动装一次签名包。保留现有 Hub 地址和证书，更新时不要重传项目范围。普通源码包没有公钥，适合手动部署。自建分发需更换 `mypeople/updates.py` 中的仓库地址并使用自己的密钥。
 5. 签名版登录收信进程启动时检查，之后间隔 60–66 分钟。重连时距上次检查至少五分钟才额外检查。用已配置的 MyPeopleLink 启动命令追加 `--check-update` 可通知运行中的进程立即检查。每个新版会在隔离目录执行 uv 冻结安装并对当前引擎运行样本自检，可能消耗模型额度。
 
-收到更新后先验证签名和版本，再按签名中的版本下载固定地址的 ZIP 并校验 SHA-256。服务启动和切换期间，原进程保留，直到新版接通 Hub、宿主文件替换和版本登记成功。旧任务完成后退出。已修改的宿主文件、校验失败或权限级别变化会阻止更新。检查收信日志中的 `MyPeople updated` 或 `MyPeople update deferred`，用 contacts 回查版本。切换中的异常会尝试恢复 Skill 和登记版本。若发布后发现业务缺陷，发布版本号更高的修正版。保留安装器、启动入口和已有版本目录，勿手动清除正在使用的环境。
+收到更新后先验证签名和版本，再按签名中的版本下载固定地址的 ZIP 并校验 SHA-256。服务启动和切换期间，原进程保留，直到新版接通 Hub、宿主文件替换和版本登记成功。旧任务完成后退出。已修改的宿主文件或校验失败会阻止更新。检查收信日志中的 `MyPeople updated` 或 `MyPeople update deferred`，用 contacts 回查版本。切换中的异常会尝试恢复 Skill 和登记版本。若发布后发现业务缺陷，发布版本号更高的修正版。保留安装器、启动入口和已有版本目录，勿手动清除正在使用的环境。
 
 ### 管理员分发更新事件
 
@@ -193,5 +193,7 @@ Hub 全局策略默认 `auto`。Hub 管理员可以在对话里说「切换到�
 | `managed` | 仅向 Hub 核对策略，不查询发布源 | 只允许自动安装当前批准的确切版本 |
 
 使用 MyPeopleLink 的 `set_update_policy(mode)`、`notify_update(version, channel, all_members)` 和 `update_status(channel, all_members)`。必须指定唯一频道或显式指定 `all_members=true`。「最新版」由管理员的客户端读取并验签，再把具体版本号交给 Hub。Hub 不访问发布源，也不接收安装命令、密钥或下载地址。设备通过 WebSocket 收到更新序号后自行核对策略、验签和下载，离线时下次连接补收。登记前再核对序号，避免策略改变后继续切换。状态中每个账号列出登记版本和目标，空值表示未上报。通知人数不等于完成升级的设备数。
+
+自动模式下，保留 GitHub 上两个迁移版本及其签名清单。旧启动器 0.3.2 先装 0.3.6，0.3.3–0.3.5 先装 0.3.7，新进程再按正常策略检查更新。只有这两个过渡版本保留旧清单字段。0.3.2 迁移后默认禁用图片，后续自动更新保持此设置。主人可确认后手动安装新版签名包启用图片。管理员控制模式仍只安装指定版本，需先指定对应迁移版本。
 
 只有支持该协议的签名启动器能执行上述策略。0.3.0 和 0.3.1 的启动器只定时检查 GitHub，热替换业务模块后仍需用支持该协议的签名包手动更新一次启动入口。启用管理员控制前请确认各设备已更新启动器。该策略仅管理自动升级，不限制设备主人主动安装软件。

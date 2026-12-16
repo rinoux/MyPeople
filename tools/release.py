@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import os
-import runpy
 import subprocess
 import sys
 import tomllib
@@ -44,11 +43,11 @@ def main():
     manifest = {
         "version": version,
         "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-        "permissions": runpy.run_path(str(root / "mypeople/release_key.py"))[
-            "PERMISSIONS"
-        ],
         "commit": git("rev-parse", "HEAD"),
     }
+    # Only these two transition tags must be readable by frozen launchers.
+    if version in ("0.3.6", "0.3.7"):
+        manifest["permissions"] = 1 if version == "0.3.6" else 2
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     if args.action == "tag":
         path = Path.home() / ".config/mypeople-release/signing.key"

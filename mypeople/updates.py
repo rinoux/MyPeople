@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tomllib
 from contextlib import closing, contextmanager
 from pathlib import Path
 from zipfile import ZipFile
@@ -19,7 +20,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .onboard import HOSTS, write
-from .release_key import PERMISSIONS, PUBLIC_KEY
+from .release_key import PUBLIC_KEY
 
 RELEASES = "https://github.com/rinoux/MyPeople/releases"
 PACKAGE = "MyPeople-Skill.zip"
@@ -143,8 +144,6 @@ def latest(current, plan=None):
     info = manifest(target)
     if numeric(info["version"]) <= numeric(current["version"]):
         return None
-    if info["permissions"] != PERMISSIONS:
-        raise PermissionError("Manual approval required for permission changes")
     return info
 
 
@@ -197,6 +196,23 @@ def validate(candidate, current, info, client):
     )
 
 
+def images_enabled():
+    current = state() if PUBLIC_KEY else {}
+    if "images" in current:
+        return current["images"]
+    if not current:
+        return True
+    # The old launcher writes only the previous release ID at first activation.
+    if numeric(current["version"]) < (0, 3, 3):
+        return False
+    if current["version"] == "0.3.6" and current.get("previous"):
+        path = release(current["previous"]) / "pyproject.toml"
+        return path.exists() and numeric(
+            tomllib.loads(path.read_text())["project"]["version"]
+        ) >= (0, 3, 3)
+    return True
+
+
 def activate(candidate, current, info, client, ready, start):
     source = candidate / ".agents/skills/mypeople"
     digest = revision(source)
@@ -205,6 +221,7 @@ def activate(candidate, current, info, client, ready, start):
         "version": info["version"],
         "release": candidate.name,
         "previous": current["release"],
+        "images": images_enabled(),
         "hosts": dict.fromkeys(current["hosts"], digest),
     }
     with exclusive(), tempfile.TemporaryDirectory(dir=home()) as tmp:

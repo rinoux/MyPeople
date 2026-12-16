@@ -5,6 +5,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -73,7 +74,7 @@ class Service:
                     "-m",
                     "mypeople.link",
                     *args,
-                    "--child",
+                    "--worker",
                     str(self.marker),
                 ],
                 stdin=subprocess.PIPE,
@@ -123,17 +124,40 @@ def upgrade(client, args, old):
     return new
 
 
-def supervise(client, args):
-    service = Service(target(), args)
-    service.start()
-    trigger = updates.home() / "check-update"
+def supervise(client, args, parent=None):
+    # Frozen login launchers still spawn --child. Relay their activation handshake
+    # once, then supervise --worker locally so later updates use the new verifier.
+    service = Service(updates.HERE if parent else target(), args)
+    stop = threading.Event()
+    trigger = updates.home() / "check-update-v2"
     check = 0
     last_check = 0
     connected = 0
     failures = 0
     retired = []
     try:
-        while True:
+        if parent:
+            start = threading.Event()
+
+            def control():
+                if sys.stdin.readline() == "start\n":
+                    start.set()
+                    sys.stdin.read()
+                stop.set()
+
+            threading.Thread(target=control, daemon=True).start()
+            while not stop.is_set():
+                if service.proc.poll() is not None:
+                    return
+                if service.ready() and not parent.exists():
+                    parent.touch()
+                if start.is_set() and target() == updates.HERE:
+                    break
+                stop.wait(0.1)
+            if stop.is_set():
+                return
+        service.start()
+        while not stop.is_set():
             retired = [p for p in retired if p.poll() is None]
             if service.proc.poll() is not None:
                 service.drain()
@@ -164,14 +188,12 @@ def supervise(client, args):
                     failures = min(7, failures + 1)
                     print(
                         "MyPeople update deferred:",
-                        "manual approval required"
-                        if isinstance(e, PermissionError)
-                        else type(e).__name__,
+                        type(e).__name__,
                         file=sys.stderr,
                         flush=True,
                     )
                 interval = min(3600, 30 * 2**failures) if failures else 3600
                 check = time.monotonic() + interval + random.uniform(0, interval * 0.1)
-            time.sleep(2)
+            stop.wait(2)
     finally:
         service.drain()

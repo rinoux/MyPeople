@@ -25,6 +25,9 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
             )
 
     from .pictures import supports_vision
+    from .updates import images_enabled
+
+    images = images_enabled()
 
     try:
         engine = json.loads(client.inbox_path.with_suffix(".engine.json").read_text())
@@ -38,8 +41,8 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
                     "action": "listen",
                     "after": after,
                     "channels": True,
-                    "images": True,
-                    "vision": vision,
+                    "images": images,
+                    "vision": images and vision,
                     "updates": update is not None,
                 }
             )

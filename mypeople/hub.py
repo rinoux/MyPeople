@@ -274,7 +274,7 @@ def manage_updates(db, me, data):
     )
 
 
-def directory(db, me, scope):
+def directory(db, me, scope, modern=False):
     mine = channels(db, me)
     if scope and scope not in mine:
         return error(404)
@@ -305,13 +305,25 @@ def directory(db, me, scope):
         (json.dumps(visible),),
     ):
         versions[handle].append(version)
+    plan = update_plan(db, me)
+    if not modern and plan["mode"] == "auto":
+        # Pre-migration launchers only understand their own signed manifest format.
+        if "0.3.2" in versions[me]:
+            plan["version"] = "0.3.6"
+        elif {"0.3.3", "0.3.4", "0.3.5"}.intersection(versions[me]):
+            plan["version"] = "0.3.7"
+        elif any(
+            v and tuple(map(int, v.split("."))) >= (0, 3, 6) for v in versions[me]
+        ):
+            # The new supervisor owns updates. Park only the frozen parent.
+            plan.update(mode="managed", version=None)
     for h in visible[1:]:
         people[h]["skill_versions"] = versions[h]
     return JSONResponse(
         {
             "me": me,
             "skill_versions": versions[me],
-            "update": update_plan(db, me),
+            "update": plan,
             "channels": mine,
             "contacts": [people[k] for k in sorted(people)],
         }
@@ -671,7 +683,7 @@ def dispatch(path, token, data, image_peers=None):
         if op == "join" and isinstance(data.get("code"), str):
             return accept(db, me, data)
         if op == "contacts":
-            return directory(db, me, scope)
+            return directory(db, me, scope, data.get("updater") == 2)
         thread = data.get("thread", "")
         if not isinstance(thread, str) or len(thread) > 64:
             return error(400)
