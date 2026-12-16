@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from .link import SKILL_VERSION, Link
 from .onboard import HOSTS, autostart, configure, previous_connection, write
-from .reply_policy import initialize_defaults, validate_roots
+from .reply_policy import cursor, initialize_defaults, validate_roots
 
 SOURCE = Path(__file__).resolve().parents[1] / ".agents/skills/mypeople"
 FILES = ("SKILL.md", "agents/openai.yaml")
@@ -61,7 +61,7 @@ def install(args):
     if args.action == "update" and not (target / "SKILL.md").is_file():
         raise ValueError("Skill missing. Use install first")
     files = list(FILES)
-    if host == "dsh" and not (SOURCE / "scripts/client").is_dir():
+    if host in ("agy", "dsh") and not (SOURCE / "scripts/client").is_dir():
         files.append("scripts/contact.py")
     if host and (SOURCE / "scripts/client").is_dir():
         files.extend(
@@ -122,7 +122,16 @@ def install(args):
         from .runtime import check_engine
 
         config = client.inbox_path.with_suffix(".auto.json") if client else None
-        if roots and config and config.exists():
+        # Older first installs keyed the policy by the pending credential filename.
+        legacy = None
+        if client and not config.exists():
+            suffix = config.name.removeprefix(profile.stem)
+            for stem in (profile.name + "." + client.handle, profile.name):
+                candidate = profile.with_name(stem + suffix)
+                if candidate.is_file():
+                    legacy = candidate
+                    break
+        if roots and (legacy or (config and config.exists())):
             raise ValueError("已有回复设置，请在本机对话中给指定频道追加项目。")
         settings = json.loads(config.read_text()) if config and config.exists() else {}
         engine = check_engine(host, settings)
@@ -184,11 +193,17 @@ def install(args):
             register()
             os.link(pending, profile)
             pending.unlink()
+            client = Link(args.url, profile, ca=ca)
         else:
             account = client.contacts()
             if account["me"] != handle or "skill_versions" not in account:
                 raise ValueError("请核对账号并先更新 MyPeople Hub，再更新 Skill。")
         if host:
+            if legacy and not config.exists():
+                previous = private_json(legacy)
+                if "after" in previous.get("default", {}):
+                    previous["default"]["after"] = cursor(client)
+                write(config, json.dumps(previous).encode())
             initialize_defaults(client, roots)
         unchanged = target.exists() and all(
             (target / f).is_file()

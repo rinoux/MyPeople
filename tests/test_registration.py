@@ -104,6 +104,75 @@ class RegistrationTest(unittest.TestCase):
                     db.execute("select count(*) from devices").fetchone()[0], 1
                 )
 
+    def test_first_channel_install_uses_daemon_paths(self):
+        from io import StringIO
+
+        from mypeople.hub import create_channel
+        from mypeople.link import Link
+        from mypeople.reply_policy import effective
+
+        project = self.root.resolve() / "workspace"
+        project.mkdir()
+        token = issue(self.db, "admin", "Admin")
+        create_channel(self.db, "team", ["admin"])
+        code = self.client.post(
+            "/v1",
+            headers={"Authorization": "Bearer " + token},
+            json={"action": "issue_code", "channel": "team"},
+        ).json()["code"]
+        args = SimpleNamespace(
+            action="install",
+            host="codex",
+            skills_dir=self.root / "skills",
+            url="http://127.0.0.1",
+            profile=self.root / "new.json",
+            invite=None,
+            ca=None,
+            project=[str(project)],
+        )
+
+        def post(url, headers, json, **kwargs):
+            return self.client.post("/v1", headers=headers, json=json)
+
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            patch("mypeople.link.httpx.post", post),
+            patch("mypeople.runtime.check_engine", return_value={"kind": "codex"}),
+            patch("mypeople.skill.autostart") as start,
+            patch.object(Link, "socket") as sock,
+            patch("sys.stdin", StringIO(code + "\nTester\ntester\n")),
+        ):
+            sock.return_value.__enter__.return_value.recv.return_value = json.dumps(
+                {"type": "ready", "me": "tester"}
+            )
+            install(args)
+            params = start.call_args.args[0]
+            client = Link(args.url, Path(params[params.index("--profile") + 1]))
+            config = client.inbox_path.with_suffix(".auto.json")
+            self.assertEqual(
+                effective(json.loads(config.read_text()), "team")["after"], 0
+            )
+            self.assertEqual(
+                json.loads(client.inbox_path.with_suffix(".engine.json").read_text())[
+                    "kind"
+                ],
+                "codex",
+            )
+            self.assertEqual(list(self.root.glob("*.auto.json")), [config])
+            legacy = config.with_name(
+                "new.json.tester" + config.name.removeprefix("new")
+            )
+            config.rename(legacy)
+            args.project = []
+            install(args)
+            self.assertEqual(
+                effective(json.loads(config.read_text()), "team")["projects"],
+                [str(project)],
+            )
+            config.write_text("{}")
+            install(args)
+            self.assertEqual(config.read_text(), "{}")
+
     def test_shared_installer(self):
         from io import StringIO
 

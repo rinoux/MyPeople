@@ -231,7 +231,37 @@ class TestReply(unittest.TestCase):
         ws.send.assert_called_once()
         self.client.send.assert_not_called()
 
-    def test_segmented_wait_preserves_original_deadline(self):
+    def test_mcp_waits_in_one_call_unless_owner_limits_wait(self):
+        import asyncio
+
+        from mypeople.dialogue import REPLY_WAIT_SECONDS
+        from mypeople.link import main
+
+        with (
+            patch("sys.argv", ["link", "--profile", "test", "--send"]),
+            patch("mypeople.link.Link", return_value=self.client),
+            patch("mypeople.link.FastMCP") as server,
+        ):
+            main()
+        tools = {
+            fn.__name__: fn
+            for (fn,), _ in server.return_value.add_tool.call_args_list
+            if not isinstance(fn, Mock)
+        }
+        for name, args in [
+            ("ask_contact", ("bob", "progress?", "request1")),
+            ("continue_contact", ("thread", 2, "more?")),
+            ("wait_reply", ("thread", 3)),
+        ]:
+            for options, expected in [({}, REPLY_WAIT_SECONDS), ({"seconds": 7}, 7)]:
+                with self.subTest(tool=name, seconds=expected):
+                    method = getattr(self.client, name)
+                    method.reset_mock()
+                    asyncio.run(tools[name](None, *args, **options))
+                    method.assert_called_once()
+                    self.assertEqual(method.call_args.args[len(args)], expected)
+
+    def test_short_wait_preserves_original_deadline(self):
         from unittest.mock import MagicMock
 
         ws = MagicMock()

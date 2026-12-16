@@ -12,8 +12,6 @@ WINDOW = 15 * 60
 REPLY_WAIT_SECONDS = 30 * 60
 INVESTIGATION_SECONDS = REPLY_WAIT_SECONDS - 40
 STEP_SECONDS = 5 * 60
-FIRST_WAIT = 15
-NEXT_WAIT = 30
 
 # Monotonic clocks are shared by processes on this device, never across the Hub.
 DEADLINE = ContextVar("round_deadline", default=None)
