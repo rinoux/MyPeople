@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .engines import launcher
+from .proxy import agent_env
 from .sources import SOURCES
 
 
@@ -61,7 +62,7 @@ def acp_probe(source):
             with subprocess.Popen(
                 cmd,
                 cwd=folder,
-                env={**os.environ, "HOME": folder, "USERPROFILE": folder},
+                env={**agent_env(), "HOME": folder, "USERPROFILE": folder},
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,

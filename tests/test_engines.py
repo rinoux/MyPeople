@@ -211,7 +211,7 @@ class EngineTest(unittest.TestCase):
             "subprocess.check_output", side_effect=[tree, b"unrecognized"]
         ) as check:
             cmd = command(engine, self.root, snapshot=True)
-            self.assertNotIn("env", check.call_args.kwargs)
+            self.assertIn("127.0.0.1", check.call_args.kwargs["env"]["NO_PROXY"])
             self.assertIn("read-only", cmd)
             disabled = json.loads((self.root / "isolate.yml").read_text())
             rows = {i["id"]: i for i in disabled}
@@ -298,12 +298,14 @@ class EngineTest(unittest.TestCase):
             """#!"""
             + sys.executable
             + """
-import sys,json,re
+import sys,json,re,os
+assert os.environ['HTTPS_PROXY'] == os.environ['https_proxy'] == 'http://127.0.0.1:9753'
 prompt=json.load(sys.stdin)['message']['content']
 number=re.search(r'(?<![0-9])[0-9]{6}(?![0-9])',prompt)
 if '"steps":' in prompt:
     answer=json.dumps({"answer":number[0]} if number else {"tool":"search_history","args":{"query":"probe"}})
 else:
+    assert "UNRELATED_ENV" not in os.environ
     answer=number[0]
 print(json.dumps({"event":"result","result":{"response":answer,"status":"SUCCESS"}}))
 """
@@ -311,7 +313,10 @@ print(json.dumps({"event":"result","result":{"response":answer,"status":"SUCCESS
         cli.chmod(0o700)
         if os.name == "nt":
             self.skipTest("POSIX test launcher")
-        self.assertTrue(run({"kind": "agy", "exe": str(cli)}, {}))
+        with patch.dict(
+            os.environ, https_proxy="http://127.0.0.1:9753", UNRELATED_ENV="private"
+        ):
+            self.assertTrue(run({"kind": "agy", "exe": str(cli)}, {}))
 
     def test_cleanup_only_own_new_session(self):
         sid = "cafe1234-1234-1234-1234-123412341234"

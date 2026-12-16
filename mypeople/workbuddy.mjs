@@ -89,7 +89,7 @@ async function run() {
   const origin = "http://127.0.0.1:" + server.address().port;
   mkdirSync(root, { mode: 0o700 });
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([k]) => /^(HOME|PATH|LANG|TMPDIR|USER|SHELL|LC_ALL)$/.test(k)),
+    Object.entries(process.env).filter(([k]) => /^(HOME|PATH|LANG|TMPDIR|USER|SHELL|LC_ALL|(?:HTTP|HTTPS|ALL|NO)_PROXY)$/i.test(k)),
   );
   Object.assign(env, {
     CODEBUDDY_GATEWAY_AUTH: "password",

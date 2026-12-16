@@ -11,6 +11,7 @@ from uuid import UUID
 
 from .engines import launcher
 from .index import identity
+from .proxy import agent_env
 from .sources import SOURCES, readonly
 
 ERRORS = (
@@ -68,7 +69,9 @@ def orca_matches(lib, term):
     for root in lib.projects:
         cmd.extend(["--path", str(root)])
     data = json.loads(
-        subprocess.check_output(cmd, timeout=5, stderr=subprocess.DEVNULL)
+        subprocess.check_output(
+            cmd, env=agent_env(), timeout=5, stderr=subprocess.DEVNULL
+        )
     )
     hits = set()
     for row in data["result"]["hits"]:

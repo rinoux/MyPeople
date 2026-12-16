@@ -12,11 +12,11 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from urllib.request import getproxies
 
 from .capabilities import inspect_sources
 from .dialogue import DEADLINE, INVESTIGATION_SECONDS, PHASES, Result, remaining
 from .engines import RUNTIMES, AgentRuntime, launcher
+from .proxy import agent_env
 from .reply_policy import codex_path
 
 PROBE = "Call search_history with query probe. Return only the value of challenge from the result. No other tools."
@@ -283,6 +283,7 @@ def select_engine(host, settings, *, installed=None):
                 subprocess.check_output(
                     [engine["exe"], *engine.get("prefix", []), "--version"],
                     stderr=subprocess.DEVNULL,
+                    env=agent_env(),
                     timeout=8,
                 )
                 .decode()
@@ -453,11 +454,7 @@ def execute(engine, folder, prompt, timeout, *, snapshot=False, picture=None):
         return asyncio.run(
             investigate(engine, folder, prompt, timeout, *history_server(folder))
         )
-    env = os.environ.copy()
-    if os.name == "nt" or sys.platform == "darwin":
-        for scheme, url in getproxies().items():
-            if scheme in ("http", "https"):
-                env.setdefault(scheme.upper() + "_PROXY", url)
+    env = agent_env()
     if engine["kind"] == "agy":
         previous = agy_sessions()
         prompt = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"

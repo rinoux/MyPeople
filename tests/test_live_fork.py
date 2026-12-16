@@ -8,11 +8,13 @@ from unittest.mock import Mock, patch
 from mypeople.dialogue import Result
 from mypeople.investigation import Investigation, InvestigationManager
 from mypeople.live_fork import LiveFork, ask_owner
+from mypeople.proxy import proxy_env
 
 
 class TestLive(unittest.TestCase):
     def setUp(self):
         self.owner = self.enterContext(patch("mypeople.live_fork.Codex")).return_value
+        self.owner.proxies = proxy_env()
         self.owner.proc.poll.return_value = None
         self.owner.fork.return_value = "child"
         self.owner.turn.return_value = "ok"
@@ -61,6 +63,16 @@ class TestLive(unittest.TestCase):
         self.assertEqual(self.owner.turn.call_count, 3)
         self.owner.release.assert_called_once_with("child")
         self.assertFalse(self.manager.idle)
+
+    def test_proxy_change_reopens_fork(self):
+        self.live.follow("origin", {}, Mock())
+        with patch(
+            "mypeople.live_fork.proxy_env",
+            return_value={"HTTPS_PROXY": "http://localhost:9001"},
+        ):
+            self.live.follow("origin", {}, Mock())
+        self.assertEqual(self.owner.fork.call_count, 2)
+        self.owner.close.assert_called_once()
 
     def test_reap_and_revoke(self):
         policy = {"sources": ["codex"]}

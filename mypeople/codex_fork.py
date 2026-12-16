@@ -6,10 +6,10 @@ import queue
 import subprocess
 import threading
 import time
-from urllib.request import getproxies
 
 from .dialogue import remaining
 from .engines import DISABLED, codex_restrictions
+from .proxy import proxy_env
 
 
 class Codex:
@@ -27,13 +27,10 @@ class Codex:
         ]
         for setting in settings:
             cmd += ["-c", setting]
-        env = dict(os.environ)
-        for scheme, url in getproxies().items():
-            if scheme in ("http", "https"):
-                env.setdefault(scheme.upper() + "_PROXY", url)
+        self.proxies = proxy_env()
         self.proc = subprocess.Popen(
             cmd,
-            env=env,
+            env={**os.environ, **self.proxies},
             cwd=folder,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

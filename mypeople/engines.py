@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .dialogue import INVESTIGATION_SECONDS, remaining
 from .onboard import write
+from .proxy import PROXY_KEYS, agent_env
 
 BUNDLED = {
     "dsh": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
@@ -39,6 +40,7 @@ def orca_agents():
         result = subprocess.check_output(
             [*cmd, "agent", "installed", "--environment", "local", "--json"],
             stderr=subprocess.DEVNULL,
+            env=agent_env(),
             timeout=8,
         )
         rows = json.loads(result)["result"]["agents"]
@@ -173,6 +175,7 @@ class DshRuntime(AgentRuntime):
             [*cmd, "--dump-config"],
             cwd=folder,
             stderr=subprocess.DEVNULL,
+            env=agent_env(),
             timeout=8,
         ).decode()
         ids = re.findall(r"^- id: ([\w-]+)$", tree, re.MULTILINE)
@@ -335,6 +338,7 @@ class CodexRuntime(AgentRuntime):
             else [
                 "mcp_servers.history.command=" + json.dumps(str(py)),
                 "mcp_servers.history.args=" + json.dumps(args),
+                "mcp_servers.history.env_vars=" + json.dumps(PROXY_KEYS),
                 "mcp_servers.history.required=true",
                 'mcp_servers.history.default_tools_approval_mode="approve"',
                 f"mcp_servers.history.tool_timeout_sec={max(1, int(remaining(INVESTIGATION_SECONDS)))}",

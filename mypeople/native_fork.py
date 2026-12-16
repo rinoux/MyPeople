@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import subprocess
 import tempfile
 import time
@@ -10,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from .dialogue import remaining
+from .proxy import agent_env
 from .runtime import agy_sessions, claude_output, command
 
 
@@ -27,6 +27,7 @@ async def agy_branch(exe, folder, parent, *, picture=None):
         stdout=-1,
         stderr=-3,
         limit=2**21,
+        env=agent_env(),
     )
 
     async def call(i, method, **params):
@@ -97,6 +98,7 @@ async def agy_branch(exe, folder, parent, *, picture=None):
                 stderr=-3,
                 check=True,
                 timeout=8,
+                env=agent_env(),
             )
 
 
@@ -127,6 +129,7 @@ def agy_answer(cmd, folder, key, prompt):
                 f"{max(1, int(seconds) - 1)}s",
             ],
             input=data.encode(),
+            env=agent_env(),
             cwd=folder,
             timeout=seconds,
             stderr=-3,
@@ -152,6 +155,7 @@ def agy_answer(cmd, folder, key, prompt):
             [cmd[0], "conversations", "clean", "--yes", child],
             cwd=folder,
             timeout=8,
+            env=agent_env(),
             check=True,
             stdin=-3,
             stdout=-3,
@@ -175,7 +179,12 @@ def follow(engine, source, question):
         elif engine["kind"] == "claude":
             cmd.extend(["--resume", key, "--fork-session"])
             data = subprocess.check_output(
-                cmd, input=prompt.encode(), cwd=path, timeout=remaining(), stderr=-3
+                cmd,
+                input=prompt.encode(),
+                cwd=path,
+                env=agent_env(),
+                timeout=remaining(),
+                stderr=-3,
             )
             events = [
                 json.loads(line) for line in data.splitlines() if line.startswith(b"{")
@@ -196,7 +205,7 @@ def follow(engine, source, question):
                 cwd=folder,
                 timeout=seconds,
                 env={
-                    **os.environ,
+                    **agent_env(),
                     "MYPEOPLE_WORKER_MS": str(max(1, int(seconds * 1000) - 1000)),
                 },
                 stderr=-3,
@@ -277,6 +286,7 @@ def seeded_answer(engine, question, evidence):
                 input=prompt.encode(),
                 stderr=-3,
                 timeout=remaining(),
+                env=agent_env(),
             )
             .decode()
             .strip()

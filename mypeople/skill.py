@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from .link import SKILL_VERSION, Link
 from .onboard import HOSTS, autostart, configure, previous_connection, write
+from .proxy import remember_local_proxy
 from .reply_policy import cursor, initialize_defaults, validate_roots
 from .updates import check_install, enroll
 
@@ -239,6 +240,7 @@ def finish(host, params, client, handle, engine):
     write(client.inbox_path.with_suffix(".engine.json"), json.dumps(engine).encode())
     enroll(host, SKILL_VERSION)
     configure(host, params)
+    remember_local_proxy()
     autostart(params)
 
 

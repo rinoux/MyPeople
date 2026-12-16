@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .codex_fork import Codex
 from .dialogue import remaining
+from .proxy import proxy_env
 from .query import Library
 
 ERRORS = (OSError, EOFError, ValueError, KeyError, TypeError, queue.Empty)
@@ -47,7 +48,11 @@ class LiveFork:
             self.tmp = None
 
     def follow(self, parent, question, allows, *, direct=False):
-        if self.owner and (self.parent != parent or self.owner.proc.poll() is not None):
+        if self.owner and (
+            self.parent != parent
+            or self.owner.proc.poll() is not None
+            or self.owner.proxies != proxy_env()
+        ):
             self.close()
         end = time.monotonic() + remaining()
         if not self.owner:
