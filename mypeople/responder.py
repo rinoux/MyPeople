@@ -1,5 +1,6 @@
 """Opt-in, bounded investigation of new, paired requests. No tool output or actions."""
 
+import itertools
 import json
 import queue
 import sqlite3
@@ -25,6 +26,8 @@ from .investigation import InvestigationManager, investigate, outside_scope
 from .onboard import write
 from .query import Library
 from .reply_policy import effective
+from .retention import DAY, ThreadGone, prune
+from .tray import emit
 
 manager = InvestigationManager()
 
@@ -94,12 +97,18 @@ def process(client, db, config):
             is not None
         )
 
+    def activity(state, detail="", reply="", count=0):
+        if msg.get("tracked"):
+            emit(client, "activity", msg, state, detail, reply, count)
+
     def report(state, detail=""):
         if state in ("failed", "declined") and not owns_job():
             return
         log(state, detail)
         if msg.get("tracked"):
             client.call("report", mid=mid, state=state, detail=detail)
+            if state != "processing":
+                activity(state, detail)
 
     def conversation(thread):
         page = client.conversation(thread)
@@ -141,6 +150,15 @@ def process(client, db, config):
         ):
             return report("declined", "scope")
         if len(history) != 2 * turn - 1 or history[-1]["id"] != mid or page.get("more"):
+            # A retry after losing the send receipt can find the reply already on the Hub.
+            for request, reply in itertools.pairwise(history):
+                if request["id"] == mid and reply.get("sender") == msg.get("recipient"):
+                    activity(
+                        "clarify" if reply.get("kind") == "clarify" else "answered",
+                        reply=reply["body"],
+                    )
+                    return
+            activity("skipped")
             return
         if typed:
             audit["round"] = turn
@@ -177,6 +195,9 @@ def process(client, db, config):
                             log("progress_unavailable", detail)
 
                 def progress(detail):
+                    if detail:
+                        detail, _, count = detail.partition(":")
+                        activity("processing", detail, count=int(count or 0))
                     try:
                         phases.get_nowait()
                     except queue.Empty:
@@ -267,6 +288,7 @@ def process(client, db, config):
                     return
         latest = conversation(thread)["messages"]
         if len(latest) != len(history) or latest[-1]["id"] != mid:
+            activity("skipped")
             return
         if (
             not config.exists()
@@ -286,7 +308,9 @@ def process(client, db, config):
             )
         else:
             client.reply(thread, result.body, "mypeople-auto-" + thread)
-        log("clarify" if result.kind == "clarify" else "answered")
+        final = "clarify" if result.kind == "clarify" else "answered"
+        activity(final, reply=result.body)
+        log(final)
 
     heartbeat = threading.Thread(target=renew, daemon=True) if path else None
     if heartbeat:
@@ -298,7 +322,11 @@ def process(client, db, config):
             stop.set()
             if heartbeat:
                 heartbeat.join()
+    except ThreadGone:
+        activity("skipped")
+        log("thread_gone")
     except ValueError, OSError:
+        activity("retry")
         log("retry")
         with db:
             db.execute(
@@ -388,7 +416,7 @@ def run(client, path, wake, stop):
         target=worker, args=(client, path, wake, stop), daemon=True
     )
     second.start()
-    worker(client, path, wake, stop)
+    worker(client, path, wake, stop, maintenance=True)
     second.join()
     with manager.lock:
         idle = list(manager.idle.values())
@@ -397,15 +425,23 @@ def run(client, path, wake, stop):
         item.close()
 
 
-def worker(client, path, wake, stop):
+def worker(client, path, wake, stop, maintenance=False):
     config = path.with_suffix(".auto.json")
     with closing(sqlite3.connect(path, timeout=20)) as db:
-        db.execute(
-            "create table if not exists jobs(id integer primary key,answer text,done integer,attempts integer,retry integer)"
-        )
+        next_cleanup = time.monotonic() + DAY
         while not stop.is_set():
             try:
-                if process(client, db, config):
+                daily = maintenance and time.monotonic() >= next_cleanup
+                completed = process(client, db, config)
+                if daily or completed:
+                    if getattr(client, "tray", None):
+                        # Serialize cleanup behind the terminal duty event.
+                        emit(client, "cleanup")
+                    else:
+                        prune(db)
+                    if daily:
+                        next_cleanup = time.monotonic() + DAY
+                if completed:
                     continue
             except (
                 OSError,

@@ -13,7 +13,12 @@ def prepare(root, package, uv):
     files.update(
         {Path("mypeople") / p.name: p for p in (package / "mypeople").glob("*.py")}
     )
-    for pattern in ("workbuddy.mjs", "workbuddian/*.mjs", "workbuddian/LICENSE"):
+    for pattern in (
+        "tray_ui/*",
+        "workbuddy.mjs",
+        "workbuddian/*.mjs",
+        "workbuddian/LICENSE",
+    ):
         for file in (package / "mypeople").glob(pattern):
             files[file.relative_to(package)] = file
     for name in ("SKILL.md", "agents/openai.yaml"):

@@ -26,6 +26,7 @@ from .dialogue import (
 )
 from .inbox import daemon
 from .pictures import attachment, download
+from .retention import ThreadGone
 
 SKILL_VERSION = version("mypeople")
 
@@ -66,6 +67,7 @@ class Link:
         profile_data = json.loads(profile.read_text())
         self.token = profile_data["token"]
         self.handle = profile_data["handle"]
+        self.tray = None
         scope = hashlib.sha256((self.url + self.token).encode()).hexdigest()[:16]
         self.inbox_path = profile.with_suffix(f".{scope}.sqlite")
 
@@ -121,6 +123,8 @@ class Link:
                 not in ("investigation", "configuration", "timeout")
             ):
                 return self.call(action, **(fields | {"detail": "investigation"}))
+            if receipt["status"] == 404 and action == "report":
+                raise ThreadGone("Hub no longer has this question")
             if receipt["status"] == 412:
                 raise ValueError("对方离线或有在线客户端不支持图片，本次未发送。")
             if receipt["status"] == 415:
@@ -142,6 +146,8 @@ class Link:
             raise ValueError(
                 "Hub unreachable. Retry with the same request_id."
             ) from None
+        if response.status_code == 404 and action == "conversation":
+            raise ThreadGone("Hub no longer has this thread")
         if response.status_code == 409 and action == "join":
             raise ValueError(
                 "本机版本与 Hub 登记不一致，请重载 MyPeopleLink 或更新 Skill 后再加入。"

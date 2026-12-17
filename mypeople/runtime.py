@@ -15,7 +15,14 @@ from pathlib import Path
 
 from . import NO_WINDOW
 from .capabilities import inspect_sources
-from .dialogue import DEADLINE, INVESTIGATION_SECONDS, PHASES, Result, remaining
+from .dialogue import (
+    DEADLINE,
+    INVESTIGATION_SECONDS,
+    MAX_CANDIDATES,
+    PHASES,
+    Result,
+    remaining,
+)
 from .engines import RUNTIMES, AgentRuntime, launcher
 from .proxy import agent_env
 from .reply_policy import codex_path
@@ -111,7 +118,9 @@ def relay_phases(folder, progress):
                 for line in lines:
                     offset += len(line) + 1
                     phase = line.rstrip(b"\r").decode("ascii", "replace")
-                    if phase in PHASES:
+                    if phase in PHASES or phase in {
+                        f"verify:{n}" for n in range(1, MAX_CANDIDATES + 1)
+                    }:
                         progress(phase)
             if finished:
                 return

@@ -1,6 +1,6 @@
 [project]
 name = "mypeople"
-version = "0.3.9"
+version = "0.3.10"
 description = "Local, read-only search over your AI work history"
 requires-python = ">=3.14,<3.15"
 dependencies = [
@@ -13,6 +13,8 @@ dependencies = [
     "websockets>=15,<17",
     "tomlkit>=0.13,<1",
     "pillow>=12.1,<14",
+    "pyobjc-framework-webkit>=11 ; sys_platform == 'darwin'",
+    "pywebview>=6.2,<7 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]

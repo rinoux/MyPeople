@@ -109,6 +109,8 @@ By default clients check at startup, roughly hourly and on eligible reconnects. 
 
 Sessions and indexes stay local. Model providers may process selected context, including raw tool output in native forks. The Hub stores messages and images in plaintext. The inbox stores text and image hashes. Hub admins can read them. Use a trusted team and server.
 
+Each device keeps up to 100 completed MyPeople threads from the last seven days. Pending work is excluded. The Hub keeps threads for seven days after the last activity, with no shared count limit.
+
 ## Deploy a Hub
 
 Share the signed ZIP linked above. Default builds from `tools/pack.py` do not support official automatic updates.

@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -21,6 +22,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
 # The Hub is also deployed as one standalone Python file.
+KEEP_SECONDS = 7 * 86400
 MAX_ROUNDS = 3
 WINDOW = 15 * 60
 MAX_QUESTION = 300
@@ -81,6 +83,7 @@ CREATE TABLE IF NOT EXISTS messages(
  sender TEXT NOT NULL REFERENCES users(handle),recipient TEXT NOT NULL REFERENCES users(handle),
  body TEXT NOT NULL,created INTEGER NOT NULL, request_id TEXT NOT NULL, parent TEXT,
  UNIQUE(sender,request_id));
+CREATE TABLE IF NOT EXISTS retired_requests(digest BLOB PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS images(
  mid INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  digest TEXT NOT NULL, data BLOB NOT NULL);
@@ -115,6 +118,46 @@ def initialize(path):
             db.execute(
                 "alter table messages add column channel text references channels(name)"
             )
+
+
+def request_digest(sender, key):
+    return hashlib.sha256(f"{sender}\0{key}".encode()).digest()
+
+
+def prune(path):
+    """Drop whole threads and return the earliest possible next expiry."""
+    now = int(time.time())
+    with closing(connect(path)) as db, db:
+        db.execute("begin immediate")
+        # The last progress report keeps ongoing work alive. An abandoned
+        # investigation cannot still be running after seven silent days.
+        db.execute("""
+            create temp table activity as
+            select m.thread, max(max(m.created,coalesce(e.created,0))) as latest
+            from messages m left join events e on e.mid=m.id group by m.thread
+        """)
+        db.execute("create temp table expired(mid integer primary key)")
+        db.execute(
+            """
+            insert into expired select id from messages
+            where thread in (select thread from activity where latest<=?)
+        """,
+            (now - KEEP_SECONDS,),
+        )
+        if db.execute("select 1 from expired limit 1").fetchone():
+            db.create_function("request_digest", 2, request_digest)
+            db.execute("""
+                insert or ignore into retired_requests
+                select request_digest(sender,request_id) from messages where id in expired
+            """)
+            db.execute("delete from events where mid in expired")
+            db.execute("delete from dialogue where mid in expired")
+            # images.mid cascades with the parent message.
+            db.execute("delete from messages where id in expired")
+        oldest = db.execute(
+            "select min(latest) from activity where latest>?", (now - KEEP_SECONDS,)
+        ).fetchone()[0]
+        return (oldest if oldest is not None else now) + KEEP_SECONDS
 
 
 def digest(token):
@@ -839,6 +882,10 @@ def send_message(db, me, data, thread, scope, image_peers):
         return JSONResponse(
             {"id": prev["id"], "thread": prev["thread"], "recipient": to}
         )
+    if db.execute(
+        "select 1 from retired_requests where digest=?", (request_digest(me, key),)
+    ).fetchone():
+        return error(409)
     # Check after replay so a lost ACK remains recoverable after disconnect.
     if picture:
         level = (image_peers or {}).get(to, 0)
@@ -913,7 +960,32 @@ def app(path):
                 raise RuntimeError(
                     "MyPeople Hub requires one process per database"
                 ) from exc
-            yield
+            # Recheck on the earliest expiry, or daily for a quiet Hub.
+            due = await run_in_threadpool(prune, path)
+            stop = asyncio.Event()
+
+            async def cleanup():
+                nonlocal due
+                while not stop.is_set():
+                    try:
+                        await asyncio.wait_for(
+                            stop.wait(), max(1, min(86400, due - time.time()))
+                        )
+                    except TimeoutError:
+                        try:
+                            due = await run_in_threadpool(prune, path)
+                        except sqlite3.Error:
+                            logging.getLogger(__name__).exception(
+                                "MyPeople Hub retention failed"
+                            )
+                            due = time.time() + 60
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(cleanup())
+                try:
+                    yield
+                finally:
+                    stop.set()
 
     listeners = {}
     watchers = {}

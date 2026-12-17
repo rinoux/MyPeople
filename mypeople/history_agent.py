@@ -18,15 +18,13 @@ from mcp.server.fastmcp import FastMCP
 
 from . import native as providers
 from .codex_fork import Codex
-from .dialogue import DEADLINE
+from .dialogue import DEADLINE, MAX_CANDIDATES
 from .index import SOURCES, connect, identity, redact, sync
 from .live_fork import ask_owner
 from .native_fork import follow, seeded_answer
 from .query import Library
 from .reply_policy import codex_path
 from .runtime import AgentRuntime, snapshot_answer
-
-MAX_CANDIDATES = 5
 
 SENSITIVE = re.compile(
     r"(?i)https?://\S+|(?:[a-z]:[\\/]|/(?:Users|home|private|var|etc)/)\S+|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}"
@@ -59,7 +57,8 @@ def measured(method):
         }.get(method.__name__)
         if phase and self.lib is not None:
             with (self.folder / "phases").open("a") as stream:
-                print(phase, file=stream)
+                count = len(getattr(self, "sessions", ())) if phase == "verify" else 0
+                print(f"verify:{count}" if count else phase, file=stream)
         start = time.perf_counter()
         try:
             return method(self, *args, **kwargs)

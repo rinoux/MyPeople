@@ -2,6 +2,7 @@
 
 import json
 import os
+import queue
 import sqlite3
 import sys
 import threading
@@ -10,19 +11,39 @@ from contextlib import closing
 
 from websockets.exceptions import WebSocketException
 
+from .retention import prune
+from .tray import emit, initialize, serve
+
+
+def prepare(db):
+    db.executescript("""
+        create table if not exists inbox(id integer primary key, payload text);
+        create table if not exists jobs(id integer primary key,answer text,done integer,attempts integer,retry integer);
+        create table if not exists delivery_cursor(singleton integer primary key check(singleton=1), last_id integer not null);
+        insert into delivery_cursor values(1,(select coalesce(max(id),0) from inbox))
+        on conflict(singleton) do update set last_id=max(last_id,excluded.last_id);
+    """)
+    initialize(db)
+
+
+def save(db, msg):
+    with db:
+        advanced = db.execute(
+            "update delivery_cursor set last_id=? where last_id<?",
+            (msg["id"], msg["id"]),
+        )
+        if not advanced.rowcount:
+            return False
+        db.execute(
+            "insert into inbox values(?,?)",
+            (msg["id"], json.dumps(msg, ensure_ascii=False)),
+        )
+        return True
+
 
 def receive(client, db, wake=None, ready=None, stop=None, update=None):
-    # Replay the last local commit in case the previous ACK was lost.
-    after = max(
-        0, db.execute("select coalesce(max(id),0) from inbox").fetchone()[0] - 1
-    )
-
-    def save(msg):
-        with db:
-            db.execute(
-                "insert or ignore into inbox values(?,?)",
-                (msg["id"], json.dumps(msg, ensure_ascii=False)),
-            )
+    # Request the last frame again to repair lost ACKs, even after local pruning.
+    after = max(0, db.execute("select last_id from delivery_cursor").fetchone()[0] - 1)
 
     from .pictures import supports_vision
     from .updates import images_enabled
@@ -49,6 +70,7 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
         )
         if json.loads(socket.recv(timeout=10))["type"] != "ready":
             raise ValueError("Subscription rejected")
+        emit(client, "online", True)
         if ready:
             ready()
         print("MyPeople connected", file=sys.stderr, flush=True)
@@ -60,9 +82,11 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
                 update()
             elif frame["type"] == "message":
                 msg = frame["message"]
-                save(msg)
-                if wake:
-                    wake.set()
+                if save(db, msg):
+                    if msg.get("tracked"):
+                        emit(client, "activity", msg, "received")
+                    if wake:
+                        wake.set()
                 socket.send(json.dumps({"ack": msg["id"]}))
 
 
@@ -71,11 +95,11 @@ def daemon(client, path, marker=None):
     from .responder import run
 
     with closing(sqlite3.connect(path)) as db:
-        db.execute(
-            "create table if not exists inbox(id integer primary key, payload text)"
-        )
+        prepare(db)
     wake = threading.Event()
     stop = threading.Event()
+    if sys.platform in ("darwin", "win32"):
+        client.tray = queue.SimpleQueue()
     receiver = threading.Thread(
         target=listen, args=(client, path, wake, stop, marker), daemon=True
     )
@@ -90,7 +114,18 @@ def daemon(client, path, marker=None):
             wake.set()
 
         threading.Thread(target=drain, daemon=True).start()
-    run(client, path, wake, stop)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        prune(db)
+    if not getattr(client, "tray", None):
+        return run(client, path, wake, stop)
+    tray_stop = threading.Event()
+    tray = threading.Thread(target=serve, args=(client, tray_stop), daemon=True)
+    tray.start()
+    try:
+        run(client, path, wake, stop)
+    finally:
+        tray_stop.set()
+        tray.join(timeout=4)
 
 
 def listen(client, path, wake, stop, marker):
@@ -108,6 +143,7 @@ def listen(client, path, wake, stop, marker):
                     marker.with_suffix(".update").touch if marker else None,
                 )
             except OSError, WebSocketException, ValueError:
+                emit(client, "online", False)
                 if time.monotonic() - started > 60:
                     delay = 1
                 print(

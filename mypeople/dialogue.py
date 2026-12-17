@@ -55,6 +55,7 @@ FAILURES = {
     "configuration": "接收端配置异常",
     "investigation": "接收端调查失败，未提供更具体的原因",
 }
+MAX_CANDIDATES = 5
 MAX_QUESTION = 300
 MAX_BODY = 1500
 
