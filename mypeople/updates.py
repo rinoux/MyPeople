@@ -192,6 +192,8 @@ def validate(candidate, current, info, client):
             str(policy),
         ],
         stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=sys.stderr if sys.platform == "win32" else None,
         check=True,
         timeout=240,
         creationflags=NO_WINDOW,
@@ -280,6 +282,12 @@ def activate(candidate, current, info, client, ready, start):
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        # Older pythonw launchers pass unwritable handles. Even a successful
+        # probe then exits with 120 when Python flushes its output.
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - keep open through interpreter shutdown
+        sys.stderr = (home() / "inbox.log").open("a", encoding="utf-8")
+
     from .link import SKILL_VERSION
     from .runtime import check_engine
 

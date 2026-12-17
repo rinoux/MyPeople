@@ -1,8 +1,11 @@
 import hashlib
 import io
 import json
+import runpy
+import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -69,6 +72,33 @@ class Updates(unittest.TestCase):
             service = launcher.Service(self.new, ["--daemon"])
             self.addCleanup(service.drain)
         self.assertEqual((updates.home() / "inbox.log").read_bytes(), b"connected\n")
+
+    def test_old_windowless_launcher_can_validate_new_package(self):
+        from mypeople.link import SKILL_VERSION
+        from mypeople.release_key import PUBLIC_KEY
+
+        policy = self.home / "test.auto.json"
+        (self.home / "test.engine.json").write_text("{}")
+        argv = ["updates", SKILL_VERSION, PUBLIC_KEY, "codex", str(policy)]
+
+        def probe(*args, **kwargs):
+            print("ready", flush=True)
+            print("diagnostic", file=sys.stderr, flush=True)
+
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "argv", argv),
+            patch.object(sys, "stdout", None),
+            patch.object(sys, "stderr", None),
+            patch("mypeople.runtime.check_engine", side_effect=probe) as check,
+            warnings.catch_warnings(),
+        ):
+            warnings.filterwarnings("ignore", message=".*found in sys.modules.*")
+            runpy.run_module("mypeople.updates", run_name="__main__")
+            check.assert_called_once_with("codex", {}, installed={})
+            sys.stdout.close()
+            sys.stderr.close()
+        self.assertEqual((self.home / "inbox.log").read_text(), "diagnostic\n")
 
     def test_only_new_signed_compatible_versions(self):
         for v in ["0.2.9", "0.3.0"]:

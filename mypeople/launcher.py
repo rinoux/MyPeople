@@ -126,6 +126,8 @@ def upgrade(client, args, old):
 
 
 def supervise(client, args, parent=None):
+    if sys.platform == "win32" and sys.stderr is None:
+        sys.stderr = (updates.home() / "inbox.log").open("a", encoding="utf-8")
     # Frozen login launchers still spawn --child. Relay their activation handshake
     # once, then supervise --worker locally so later updates use the new verifier.
     service = Service(updates.HERE if parent else target(), args)

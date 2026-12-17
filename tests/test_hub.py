@@ -310,7 +310,9 @@ class HubTest(unittest.TestCase):
             self.assertEqual(result["events"][-1]["state"], "answered")
             self.assertEqual(result["message"]["body"], "ok")
         self.assertEqual(report("bob", "failed", "timeout"), 200)
-        self.assertEqual(self.post("alice", action="status", **params).json(), result)
+        status = self.post("alice", action="status", **params).json()
+        self.assertGreaterEqual(status.pop("server_time"), result.pop("server_time"))
+        self.assertEqual(status, result)
         self.assertEqual(len(self.post("bob", action="inbox").json()["messages"]), 1)
 
     def test_decline_and_manual_reply(self):
