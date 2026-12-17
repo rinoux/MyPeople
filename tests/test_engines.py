@@ -230,7 +230,7 @@ class EngineTest(unittest.TestCase):
     def test_agy_stream(self):
         event = {"event": "result", "result": {"response": "ok", "status": "SUCCESS"}}
         with patch(
-            "subprocess.run",
+            "mypeople.runtime.run_agy",
             return_value=subprocess.CompletedProcess([], 0, json.dumps(event).encode()),
         ) as proc:
             self.assertEqual(
@@ -303,6 +303,7 @@ class EngineTest(unittest.TestCase):
             side_effect=[
                 '{"tool":"search_history","args":{"query":"probe"}}',
                 "invalid",
+                "invalid again",
                 '{"answer":"已查"}',
             ],
         ) as model:
@@ -321,6 +322,87 @@ class EngineTest(unittest.TestCase):
             )
             self.assertIn("challenge", model.call_args.args[2])
             self.assertIn("格式有误", model.call_args.args[2])
+
+    def test_network_retry_keeps_step_and_ignores_plugin_errors(self):
+        import time
+
+        from mypeople.dialogue import DEADLINE
+        from mypeople.runtime import NETWORK_PROGRESS
+
+        phases = []
+        failed = subprocess.CompletedProcess(
+            [],
+            1,
+            b"",
+            b"Print mode: eligibility check failed: Get https://example.org: EOF",
+        )
+        disconnected = subprocess.CompletedProcess(
+            [], 1, b"", b"failed to get model config: dial tcp: connection refused"
+        )
+        success = subprocess.CompletedProcess(
+            [],
+            0,
+            b'{"event":"result","result":{"status":"SUCCESS","response":"ok"}}',
+            b"",
+        )
+        engine = {"kind": "agy", "exe": "agy"}
+        with (
+            DEADLINE.set(time.monotonic() + 120),
+            NETWORK_PROGRESS.set(phases.append),
+            patch("mypeople.runtime.time.sleep") as sleep,
+            patch(
+                "mypeople.runtime.run_agy", side_effect=[failed, disconnected, success]
+            ) as calls,
+        ):
+            self.assertEqual(
+                execute(engine, self.root, "previous evidence", 120, snapshot=True),
+                "ok",
+            )
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 4])
+            self.assertEqual(len({c.kwargs["input"] for c in calls.call_args_list}), 1)
+            self.assertEqual(phases, ["network_retry", "network_resumed"])
+        with (
+            patch(
+                "mypeople.runtime.run_agy",
+                return_value=subprocess.CompletedProcess(
+                    [], 1, b"", b"telemetry: Get https://example.org: EOF"
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "cli_exit"),
+        ):
+            execute(engine, self.root, "test", 5, snapshot=True)
+
+    def test_agy_network_login_prompt_does_not_block(self):
+        script = r"""
+import sys,time
+from pathlib import Path
+log = Path(sys.argv[sys.argv.index("--log-file")+1])
+log.write_text("token refresh failed due to network error: Post https://example.org: EOF\nPrint mode: triggering interactive OAuth")
+time.sleep(30)
+"""
+        with (
+            patch(
+                "mypeople.runtime.command", return_value=[sys.executable, "-c", script]
+            ),
+            self.assertRaisesRegex(ValueError, "^network$"),
+        ):
+            execute({"kind": "agy", "exe": "agy"}, self.root, "test", 8, snapshot=True)
+        self.assertFalse(list(self.root.rglob("agy.log")))
+
+    def test_network_retry_deadline(self):
+        import time
+
+        from mypeople.dialogue import DEADLINE
+
+        with (
+            DEADLINE.set(time.monotonic() + 0.5),
+            patch(
+                "mypeople.runtime.generate", side_effect=ValueError("network")
+            ) as model,
+        ):
+            with self.assertRaises(TimeoutError):
+                execute({"kind": "agy"}, self.root, "test", 60, snapshot=True)
+            self.assertEqual(model.call_count, 1)
 
     def test_retry_generation_only(self):
         import time
@@ -366,8 +448,8 @@ class EngineTest(unittest.TestCase):
                 )
                 self.assertEqual(answer, "已有证据")
                 final = model.call_args.args[2]
-                self.assertIn('"tools": {}', final)
-                self.assertEqual(final.count("challenge"), len(actions))
+                self.assertIn('"search_history":', final)
+                self.assertGreaterEqual(final.count("challenge"), len(actions))
 
     @unittest.skipIf(os.name == "nt", "POSIX test launcher")
     def test_real_mcp_combines_three_sessions_with_one_fork(self):

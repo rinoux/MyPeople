@@ -2,9 +2,11 @@
 
 import json
 import queue
+import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .tray import MODES
@@ -20,8 +22,22 @@ def document():
     )
 
 
+def panel_height(value):
+    if isinstance(value, str) and value.startswith("height:"):
+        size = value[7:]
+        if (
+            len(size) == 3
+            and size.isascii()
+            and size.isdigit()
+            and 220 <= int(size) <= 586
+        ):
+            return int(size)
+
+
 def command(value):
-    if value in (*MODES, "show", "hide"):
+    if value in (*MODES, "show", "hide", "ready") or (
+        isinstance(value, str) and re.fullmatch(r"retry:[0-9]{1,19}:[0-9]{1,19}", value)
+    ):
         print(value, flush=True)
 
 
@@ -39,6 +55,7 @@ def mac(events):
     app = A.NSApplication.sharedApplication()
     app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
     pop = A.NSPopover.alloc().init()
+    pop.setAnimates_(False)
     pop.setBehavior_(A.NSPopoverBehaviorTransient)
     item = A.NSStatusBar.systemStatusBar().statusItemWithLength_(
         A.NSVariableStatusItemLength
@@ -48,19 +65,72 @@ def mac(events):
     button.setImagePosition_(A.NSImageLeft)
     config = W.WKWebViewConfiguration.alloc().init()
     config.setWebsiteDataStore_(W.WKWebsiteDataStore.nonPersistentDataStore())
-    view = W.WKWebView.alloc().initWithFrame_configuration_(
-        A.NSMakeRect(0, 0, 396, 586), config
-    )
-    controller = A.NSViewController.alloc().init()
-    controller.setView_(view)
-    pop.setContentViewController_(controller)
 
+    controller = A.NSViewController.alloc().init()
+    view = None
     ready = False
+    pending = next_check = 0
     button.setTitle_("MP")
+    loading = A.NSTextField.labelWithString_("正在加载 MyPeople…")
+    loading.setAlignment_(A.NSTextAlignmentCenter)
+    loading.setAutoresizingMask_(
+        A.NSViewWidthSizable | A.NSViewMinYMargin | A.NSViewMaxYMargin
+    )
+
+    def show_loading():
+        bounds = view.bounds()
+        loading.setFrame_(
+            A.NSMakeRect(0, (bounds.size.height - 22) / 2, bounds.size.width, 22)
+        )
+        view.addSubview_(loading)
+
+    def load_panel():
+        nonlocal view, ready, pending, next_check
+        ready = False
+        pending = 0
+        next_check = time.monotonic() + 2
+        frame = view.frame() if view is not None else A.NSMakeRect(0, 0, 396, 586)
+        if view is not None:
+            view.setNavigationDelegate_(None)
+        view = W.WKWebView.alloc().initWithFrame_configuration_(frame, config)
+        view.setNavigationDelegate_(delegate)
+        controller.setView_(view)
+        show_loading()
+        view.loadHTMLString_baseURL_(document(), None)
+
+    def check_panel():
+        nonlocal pending
+        pending = time.monotonic()
+        view.evaluateJavaScript_completionHandler_(
+            """requestAnimationFrame(() => {
+                if (window.receive && document.querySelector(".panel")?.offsetHeight
+                    && document.querySelector("#records")?.childElementCount)
+                  window.webkit.messageHandlers.tray.postMessage("painted");
+            })""",
+            None,
+        )
 
     class Delegate(
-        A.NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandler")]
+        A.NSObject,
+        protocols=[
+            objc.protocolNamed("WKScriptMessageHandler"),
+            objc.protocolNamed("WKNavigationDelegate"),
+        ],
     ):
+        def webView_didFinishNavigation_(self, web, navigation):
+            # Reloading an inline document can leave WebKit on an empty about:blank.
+            def restore(blank, error):
+                if web == view and blank:
+                    load_panel()
+
+            web.evaluateJavaScript_completionHandler_(
+                "document.body.childElementCount === 0", restore
+            )
+
+        def webViewWebContentProcessDidTerminate_(self, web):
+            if web == view:
+                load_panel()
+
         def toggle_(self, sender):
             if pop.isShown():
                 pop.performClose_(sender)
@@ -70,22 +140,45 @@ def mac(events):
                     button.bounds(), button, A.NSMinYEdge
                 )
                 command("show")
+                check_panel()
 
         def popoverDidClose_(self, note):
+            nonlocal pending
+            pending = 0
             command("hide")
 
         def userContentController_didReceiveScriptMessage_(self, controller, message):
-            nonlocal ready
-            if message.frameInfo().isMainFrame():
+            nonlocal ready, pending, next_check
+            if message.webView() == view and message.frameInfo().isMainFrame():
                 value = message.body()
                 if value == "ready":
                     ready = True
+                    command("ready")
+                elif value == "painted":
+                    loading.removeFromSuperview()
+                    pending = 0
+                    next_check = time.monotonic() + 3
+                elif height := panel_height(value):
+                    pop.setContentSize_(A.NSMakeSize(396, height))
                 elif value == "close":
                     pop.performClose_(None)
-                elif value in MODES:
+                else:
                     command(value)
 
         def tick_(self, timer):
+            if pop.isShown():
+                now = time.monotonic()
+                if pending and now - pending >= 2:
+                    print(
+                        "MyPeople tray: no frame, rebuilding panel",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    load_panel()
+                elif pending and now - pending >= 0.25 and loading.superview() is None:
+                    show_loading()
+                elif not pending and now >= next_check:
+                    check_panel()
             if not ready:
                 return
             while not events.empty():
@@ -120,13 +213,20 @@ def mac(events):
                 view.evaluateJavaScript_completionHandler_(
                     "window.receive(" + json.dumps(data) + ")", None
                 )
+                if (
+                    "threads" in data
+                    and loading.superview() is not None
+                    and pop.isShown()
+                ):
+                    check_panel()
 
     delegate = Delegate.alloc().init()
     config.userContentController().addScriptMessageHandler_name_(delegate, "tray")
+    load_panel()
+    pop.setContentViewController_(controller)
     button.setTarget_(delegate)
     button.setAction_("toggle:")
     pop.setDelegate_(delegate)
-    view.loadHTMLString_baseURL_(document(), None)
     A.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
         0.2, delegate, "tick:", None, True
     )
@@ -159,6 +259,9 @@ def windows(events):
     from System.Threading import ApartmentState, Thread, ThreadStart
 
     def loop():
+        user32 = ctypes.windll.user32
+        # Per-monitor V2 must be set on the UI thread before creating any controls.
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
         F.Application.EnableVisualStyles()
         form = F.Form()
         form.FormBorderStyle = F.FormBorderStyle(0)
@@ -198,27 +301,41 @@ def windows(events):
                 form.Hide()
                 command("hide")
 
-        def toggle(*args):
-            if form.Visible:
-                return hide()
-            area = F.Screen.FromPoint(F.Cursor.Position).WorkingArea
-            scale = form.DeviceDpi / 96
+        height = 586
+
+        def fit(area):
+            if not form.Visible and F.Screen.FromControl(form).WorkingArea != area:
+                form.Location = Point(area.Left, area.Top)
+            dpi = user32.GetDpiForWindow(ctypes.c_void_p(form.Handle.ToInt64()))
+            scale = (dpi or form.DeviceDpi) / 96
             form.ClientSize = Size(
                 min(area.Width, int(396 * scale)),
-                min(area.Height - 16, int(586 * scale)),
+                min(area.Height - 16, int(height * scale)),
             )
             form.Location = Point(
                 area.Right - form.Width - 8, area.Bottom - form.Height - 8
             )
+
+        def toggle(*args):
+            if form.Visible:
+                return hide()
+            fit(F.Screen.FromPoint(F.Cursor.Position).WorkingArea)
             form.Show()
             form.Activate()
             command("show")
 
         def message(sender, e):
+            nonlocal height
             value = e.TryGetWebMessageAsString()
-            if value == "close":
+            if value == "ready":
+                command("ready")
+            elif size := panel_height(value):
+                height = size
+                if form.Visible:
+                    fit(F.Screen.FromControl(form).WorkingArea)
+            elif value == "close":
                 hide()
-            elif value in MODES:
+            else:
                 command(value)
 
         def initialized(sender, e):
@@ -229,6 +346,7 @@ def windows(events):
             core = browser.CoreWebView2
             core.Settings.AreDevToolsEnabled = False
             core.Settings.AreDefaultContextMenusEnabled = False
+            core.Settings.AreBrowserAcceleratorKeysEnabled = False
             core.WebMessageReceived += message
             core.NavigateToString(document())
 

@@ -57,7 +57,7 @@ footer,
   flex-direction: column;
 }
 .win .panel {
-  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 }
 button,
 select,
@@ -140,6 +140,7 @@ button[aria-pressed="true"] {
   overflow: auto;
   flex: 1;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   scrollbar-color: var(--rule) transparent;
   min-height: 0;
 }
@@ -243,6 +244,10 @@ footer button {
 .tools {
   margin: 2px 16px 9px;
 }
+.tools label[for="channel"] {
+  color: var(--muted);
+}
+.tools label[for="channel"],
 .tools select {
   max-width: 108px;
   font-weight: 600;
@@ -270,8 +275,16 @@ input {
 input::placeholder {
   color: var(--muted);
 }
+#members .line {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  padding-inline: 16px;
+}
 .filter {
   padding: 4px 7px;
+  margin-right: -7px;
   font-size: 12px;
 }
 .filter[aria-pressed="true"] {
@@ -298,6 +311,15 @@ input::placeholder {
   font-size: 13px;
   margin-bottom: 3px;
 }
+.win .identity b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.win .person small,
+.win #members .line,
+.win .filter {
+  font-size: 13px;
+}
 .person .dot {
   width: 6px;
   height: 6px;
@@ -308,10 +330,6 @@ input::placeholder {
 }
 .person small {
   font-variant-numeric: tabular-nums;
-}
-.version {
-  width: 83px;
-  text-align: right;
 }
 .empty {
   text-align: center;
@@ -390,11 +408,6 @@ body,
 .detail small {
   flex-shrink: 0;
 }
-.version {
-  overflow: auto;
-  max-height: 48px;
-  overflow-wrap: anywhere;
-}
 #engine {
   overflow: hidden;
   white-space: nowrap;
@@ -418,4 +431,58 @@ button:focus-visible {
 .retention {
   padding: 8px 18px;
   text-align: center;
+}
+
+.line.summary {
+  width: 100%;
+  border-top: 1px solid var(--rule);
+  padding-block: 12px;
+}
+.summary .push {
+  color: var(--violet);
+}
+
+.chevron,
+#mode::after {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 6px;
+  background: currentColor;
+  clip-path: polygon(0 18%, 12% 0, 50% 65%, 88% 0, 100% 18%, 50% 100%);
+}
+[aria-expanded="true"] .chevron,
+#mode::after {
+  transform: rotate(180deg);
+}
+.summary .chevron {
+  color: var(--violet);
+}
+
+@supports not (scrollbar-gutter: stable) {
+  .scroll {
+    overflow-y: scroll;
+  }
+}
+.item:has(+ .retry) {
+  border-bottom: 0;
+}
+.retry {
+  display: block;
+  margin: 0 19px 12px auto;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--violet);
+  background: var(--hover);
+}
+.retry:hover {
+  color: white;
+  background: var(--violet);
+}
+
+.idle {
+  padding: 12px 19px 20px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
 }

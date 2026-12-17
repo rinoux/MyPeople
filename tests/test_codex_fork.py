@@ -122,8 +122,8 @@ class CandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 h.fork_history(2)
             self.assertEqual(h.fork_history(1)["answer"], "conclusion")
-            with self.assertRaises(ValueError):
-                h.fork_history(1)
-            h.native.follow.assert_called_once_with(
+            self.assertEqual(h.fork_history(1)["answer"], "conclusion")
+            self.assertEqual(h.native.follow.call_count, 2)
+            h.native.follow.assert_called_with(
                 "allowed", "original", h.lib.allows_workspace
             )

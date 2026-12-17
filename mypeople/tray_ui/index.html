@@ -11,10 +11,10 @@
 <button class="icon push" id="bell" aria-label="通知偏好"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 10a7 7 0 0 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7M10 20q2 2 4 0"/></svg></button></div>
 <div class="options" hidden><small>系统通知</small><button>全部通知</button><button>仅异常</button><button>静默</button></div>
 <div class="tabs"><button aria-pressed="true">值守 <em></em></button><button aria-pressed="false">成员</button></div>
-<div id="duty"><div class="scroll"></div><small class="retention">最近记录保留 7 天，最多 100 个会话</small></div>
+<div id="duty"><div class="scroll"><div id="records"></div></div><small class="retention">最近记录保留 7 天，最多 100 个会话</small></div>
 <div id="members" hidden>
-<div class="tools"><select aria-label="频道"></select><label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg><input aria-label="搜索昵称或账号" type="search" placeholder="搜索昵称或账号"></label></div>
-<div class="line"><span id="total"></span><button class="push filter" aria-pressed="false">仅在线</button><span style="width:66px;text-align:right">版本</span></div>
-<div class="scroll"><div id="rows"></div></div></div>
+<div class="tools"><label for="channel">频道</label><select id="channel"></select><label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg><input aria-label="搜索昵称或账号" type="search" placeholder="搜索昵称或账号"></label></div>
+<div class="scroll"><div class="line"><span id="total"></span><button class="push filter" aria-pressed="false">仅在线</button></div>
+<div id="rows"></div></div></div>
 <footer><span id="engine"></span><button class="push" id="mode">全部通知</button></footer>
 </section><script>/*SCRIPT*/</script></body></html>

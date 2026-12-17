@@ -56,8 +56,25 @@ FAILURES = {
     "investigation": "接收端调查失败，未提供更具体的原因",
 }
 MAX_CANDIDATES = 5
-MAX_QUESTION = 300
-MAX_BODY = 1500
+MESSAGE_BYTES = 64 * 1024
+
+
+def direct_channel(left, right):
+    # Match the standalone Hub even for inbox rows saved before the migration.
+    pair = "\0".join(sorted((left, right)))
+    return "dm:" + hashlib.sha256(pair.encode()).hexdigest()
+
+
+def is_direct(channel):
+    return bool(channel and channel.startswith("dm:") and len(channel) == 67)
+
+
+def valid_message(text):
+    return (
+        isinstance(text, str)
+        and bool(text.strip())
+        and len(text.encode("utf-8")) <= MESSAGE_BYTES
+    )
 
 
 def fingerprint(policy):
@@ -77,8 +94,6 @@ class Result:
             if (
                 isinstance(question, dict)
                 and question.get("round") in range(1, MAX_ROUNDS)
-                and text.endswith(("？", "?"))
-                and 5 < len(text) <= 184
                 and text[4:].strip()
             ):
                 return cls("clarify", text[4:])

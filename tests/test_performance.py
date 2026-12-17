@@ -112,7 +112,7 @@ class PerformanceTests(unittest.TestCase):
                         ),
                     ),
                 )
-        client = Mock()
+        client = Mock(handle="bob")
         client.conversation.side_effect = lambda t: {"messages": [{"id": int(t)}]}
         barrier = threading.Barrier(2, timeout=4)
 

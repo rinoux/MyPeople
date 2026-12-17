@@ -62,6 +62,7 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
                     "action": "listen",
                     "after": after,
                     "channels": True,
+                    "direct_channels": True,
                     "images": images,
                     "vision": images and vision,
                     "updates": update is not None,
@@ -119,7 +120,7 @@ def daemon(client, path, marker=None):
     if not getattr(client, "tray", None):
         return run(client, path, wake, stop)
     tray_stop = threading.Event()
-    tray = threading.Thread(target=serve, args=(client, tray_stop), daemon=True)
+    tray = threading.Thread(target=serve, args=(client, tray_stop, wake), daemon=True)
     tray.start()
     try:
         run(client, path, wake, stop)

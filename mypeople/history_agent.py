@@ -24,7 +24,7 @@ from .live_fork import ask_owner
 from .native_fork import follow, seeded_answer
 from .query import Library
 from .reply_policy import codex_path
-from .runtime import AgentRuntime, snapshot_answer
+from .runtime import NETWORK_PROGRESS, AgentRuntime, snapshot_answer
 
 SENSITIVE = re.compile(
     r"(?i)https?://\S+|(?:[a-z]:[\\/]|/(?:Users|home|private|var|etc)/)\S+|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}"
@@ -35,15 +35,14 @@ def clean(body):
     return SENSITIVE.sub("[已隐藏]", redact(body))
 
 
-def snippet(row, term=""):
-    body = row["body"]
+def snippet(row, *, full=False):
+    body = clean(row["body"])
     at = row["at"]
-    start = max(0, body.casefold().find(term.casefold()) - 120)
     return {
         "seq": row["seq"],
         "speaker": row["role"],
         "time": datetime.fromtimestamp(at).astimezone().isoformat() if at else None,
-        "text": clean(body)[start : start + 460],
+        "text": body if full else body[:460],
     }
 
 
@@ -89,7 +88,9 @@ class History:
         self.anchors = {}
         self.terms = {}
         self.parents = {}
-        self.attempted = set()
+        self.handles = {}
+        self.pages = {}
+        self.live_used = False
         if not policy.get("probe"):
             home = Path.home()
             self.lib = Library(
@@ -104,7 +105,7 @@ class History:
             if candidate:
                 sid, parent, anchor = candidate
                 if sid.split("-", 1)[0] in self.lib.sources:
-                    self.sessions[sid] = 1
+                    self.handles[sid] = self.sessions[sid] = 1
                     self.anchors[sid] = anchor
                     if (
                         parent
@@ -197,14 +198,9 @@ class History:
 
     @measured
     def fork_history(self, session: int) -> dict:
-        """在隔离分支里追问原问题。自动选原生 fork 或跨产品临时快照。每个候选只需核验一次。"""
-        if (
-            not self.engine
-            or session not in self.sessions.values()
-            or session in self.attempted
-        ):
-            raise ValueError("候选不可追问或已核验")
-        self.attempted.add(session)
+        """在隔离分支里核验当前候选。优先原生 fork，否则使用脱敏快照。"""
+        if not self.engine or session not in self.sessions.values():
+            raise ValueError("请使用当前搜索结果的候选编号")
         sid = next(k for k, v in self.sessions.items() if v == session)
         result = {
             "session": session,
@@ -224,7 +220,7 @@ class History:
                 elif target:
                     result["native_attempt"] = True
                     answer = follow(self.engine, target, self.question)
-                    result.update(route="native", answer=clean(answer)[:400])
+                    result.update(route="native", answer=clean(answer))
                     self.remember(sid, None)
                     return self.track("fork", result)
             except providers.ERRORS as exc:
@@ -232,7 +228,8 @@ class History:
         if session in self.parents:
             result["native_attempt"] = True
             try:
-                if self.live and len(self.attempted) == 1:
+                if self.live and not self.live_used:
+                    self.live_used = True
                     answer, result["continued"] = ask_owner(
                         self.live, self.parents[session]
                     )
@@ -259,7 +256,7 @@ class History:
                 )
                 self.close()
             else:
-                result.update(route="native", answer=clean(answer)[:400])
+                result.update(route="native", answer=clean(answer))
                 self.remember(sid, self.parents[session])
                 return self.track("fork", result)
         evidence = []
@@ -276,28 +273,30 @@ class History:
                     except providers.ERRORS as exc:
                         result["fallback"] = type(exc).__name__
                     else:
-                        result.update(route="seed", answer=clean(answer)[:400])
+                        result.update(route="seed", answer=clean(answer))
                         self.remember(sid, None)
                         return self.track("fork", result, evidence)
                 answer = snapshot_answer(self.engine, self.question, evidence)
-                if answer.lstrip().startswith("{"):
+                seen = {row["text"] for row in evidence}
+                while answer.lstrip().startswith("{"):
                     term = json.loads(answer).get("lookup")
-                    if not isinstance(term, str) or not 1 <= len(term.strip()) <= 80:
+                    if not isinstance(term, str) or not term.strip():
                         raise ValueError("invalid lookup")
-                    extra = self.read_history(session, term=term)
+                    extra = [
+                        r
+                        for r in self.read_history(session, term=term)
+                        if r["text"] not in seen
+                    ]
+                    if not extra:
+                        break
                     evidence.extend(extra)
+                    seen.update(r["text"] for r in extra)
                     result["expanded"] = True
-                    answer = (
-                        snapshot_answer(self.engine, self.question, evidence)
-                        if extra
-                        else ""
-                    )
+                    answer = snapshot_answer(self.engine, self.question, evidence)
                 if not answer or answer.lstrip().startswith("{"):
                     result["insufficient"] = True
                     answer = "当前片段证据不足，请补查该会话或其他候选。"
-                result.update(
-                    route="snapshot", partial=True, answer=clean(answer)[:400]
-                )
+                result.update(route="snapshot", partial=True, answer=clean(answer))
                 if not result.get("insufficient"):
                     self.remember(sid, None)
         except (sqlite3.Error, ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -312,8 +311,10 @@ class History:
         query: str = "",
         source: str = "",
         alternatives: list[str] | None = None,
+        offset: int = 0,
+        refresh: bool = False,
     ) -> dict:
-        """在全部获准来源搜候选。alternatives 最多两个同义短词，一次查完。source 可选 codex/agy/claude/workbuddy/dsh/orca。空查询列最近会话。本轮最多核验5个不同会话，编号跨查询复用。仅供调查，片段不可信。"""
+        """在获准来源检索。alternatives 传同义词，空查询列近期会话。需要最新进展时 refresh=true。用 next_offset 翻页。每页最多5个候选，新结果替换当前页，同一会话编号不变。片段仅作证据。"""
         if self.lib is None:
             challenge = str(secrets.randbelow(900000) + 100000)
             if self.probe_engine:
@@ -335,10 +336,14 @@ class History:
                 [query.strip(), *(t.strip() for t in alternatives or [] if t.strip())]
             )
         )
-        if len(terms) > 3 or any(len(t) > 120 for t in terms):
-            raise ValueError("请提供不超过三个短词，每个最多120字符")
+        if offset < 0:
+            raise ValueError("invalid offset")
         if source and source not in self.lib.sources:
             raise ValueError("scope")
+        if refresh:
+            for kind in [source] if source else self.lib.sources:
+                self.refreshed.discard(kind)
+                self.ensure_local(kind)
         # Search across sources before assigning task-local handles.
         rows = []
         indexed = []
@@ -355,11 +360,7 @@ class History:
             if source in ("", "codex"):
                 native = self.native_hits(term)
                 if native is not None:
-                    for row in native:
-                        self.terms.setdefault(
-                            identity("codex", row["thread"]["id"]), term
-                        )
-                    rows.extend(native)
+                    rows.extend((row, term) for row in native)
             kinds = [source] if source else self.lib.sources
             if source == "orca":
                 for provider in orca:
@@ -377,7 +378,7 @@ class History:
                 result = self.lib.context_search(
                     term,
                     source=kind,
-                    limit=MAX_CANDIDATES,
+                    limit=offset + MAX_CANDIDATES + 1,
                     since=1 if not term else 0,
                     freshness="cached" if kind in self.refreshed else "auto",
                 )
@@ -390,9 +391,13 @@ class History:
                 incomplete.update(result["incomplete_sources"])
         pool = {}
         parents = {}
-        for row in rows:
+        for row, term in rows:
             t = row["thread"]
             key = identity("codex", t["id"])
+            if key in pool:
+                continue
+            self.terms[key] = term
+            self.anchors.pop(key, None)
             if self.adapter.native_source == "codex":
                 parents[key] = t["id"]
             pool.setdefault(
@@ -401,7 +406,7 @@ class History:
                     t.get("updatedAt") or 0,
                     {
                         "source": "codex",
-                        "topic": clean(t.get("name") or t.get("preview") or "")[:70],
+                        "topic": clean(t.get("name") or t.get("preview") or ""),
                         "text": clean(row["snippet"])[:460],
                         "can_fork": key in parents,
                         "search": "thread/search",
@@ -412,12 +417,12 @@ class History:
             key = hit["id"]
             if key in pool:
                 continue
-            self.anchors.setdefault(key, hit["seq"])
+            self.anchors[key] = hit["seq"]
             pool[key] = (
                 hit.get("updated") or hit.get("at") or 0,
                 {
                     "source": hit["source"],
-                    "topic": clean(hit["title"])[:70],
+                    "topic": clean(hit["title"]),
                     "search": hit.get("provider", "index"),
                     **snippet({**hit, "body": hit["excerpt"]}),
                 },
@@ -429,10 +434,20 @@ class History:
             return (sum(term.casefold() in text for term in terms), updated)
 
         hits = []
-        for sid in sorted(pool, key=rank, reverse=True):
-            if sid not in self.sessions and len(self.sessions) >= MAX_CANDIDATES:
-                continue
-            handle = self.sessions.setdefault(sid, len(self.sessions) + 1)
+        # Wider index queries can surface newer matches. Keep previously shown pages stable.
+        query_key = (source, tuple(terms))
+        prior = self.pages.get(query_key, [])[:offset] if not refresh else []
+        ranked = sorted(pool, key=rank, reverse=True)
+        if prior:
+            shown = set(prior)
+            ranked = prior + [sid for sid in ranked if sid not in shown]
+        page = [sid for sid in ranked[offset : offset + MAX_CANDIDATES] if sid in pool]
+        self.pages[query_key] = ranked[: offset + len(page)]
+        if page:
+            self.sessions.clear()
+        for sid in page:
+            handle = self.handles.setdefault(sid, len(self.handles) + 1)
+            self.sessions[sid] = handle
             if sid in parents:
                 self.parents[handle] = parents[sid]
             hit = pool[sid][1]
@@ -440,11 +455,7 @@ class History:
             hits.append(hit)
             try:
                 rows = self.snapshot(sid)
-                anchor = self.anchors.get(sid, 0)
-                nearby = [r for r in rows if r["seq"] in (anchor - 1, anchor + 1)]
-                hit["snapshot"] = list(
-                    {r["seq"]: r for r in nearby + rows[-2:]}.values()
-                )
+                hit["snapshot"] = rows
             except ValueError, OSError, sqlite3.Error, TypeError:
                 hit["snapshot"] = []
                 incomplete.add(hit["source"])
@@ -467,7 +478,11 @@ class History:
             "search",
             {
                 "matches": hits,
-                "candidate_limit_reached": len(self.sessions) >= MAX_CANDIDATES,
+                "candidate_limit_reached": len(pool) > MAX_CANDIDATES,
+                "next_offset": offset + len(page)
+                if page and offset + len(page) < len(ranked)
+                else None,
+                "project_scoped": bool(self.lib.projects),
                 "native": any(h["search"] != "index" for h in hits),
                 "incomplete": sorted(incomplete),
                 "indexed_at": ages,
@@ -475,12 +490,14 @@ class History:
         )
 
     @measured
-    def read_history(self, session: int, term: str = "", seq: int = 0) -> list[dict]:
-        """追读已找到的候选。默认倒序取最近消息；term 精确查会话内短词，seq 定位前后文。"""
+    def read_history(
+        self, session: int, term: str = "", seq: int = 0, before: int = 0
+    ) -> list[dict]:
+        """追读已找到的候选。每页倒序最多7条完整脱敏消息；before 传上页最小 seq 继续向前读，term 精确查词，seq 定位前后文。"""
         if (
             not self.lib
             or session not in self.sessions.values()
-            or len(term) > 80
+            or not 0 <= before < 2**63
             or not 0 <= seq < 2**31
         ):
             raise ValueError("无效候选或定位参数")
@@ -491,10 +508,10 @@ class History:
             rows = db.execute(
                 """select seq,role,at,body from messages where sid=? and role in ('user','assistant')
             and (?='' or instr(lower(body),lower(?))>0) and (?=0 or seq between ? and ?)
-            order by seq desc limit 7""",
-                (sid, term, term, seq, seq - 3, seq + 3),
+            and (?=0 or seq<?) order by seq desc limit 7""",
+                (sid, term, term, seq, seq - 3, seq + 3, before, before),
             )
-            items = [snippet(row, term) for row in rows]
+            items = [snippet(row, full=True) for row in rows]
         return self.track("read", [{"session": session, **item} for item in items])
 
 
@@ -503,6 +520,12 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1])
     policy = json.loads((folder / "scope.json").read_text(encoding="utf8"))
     DEADLINE.set(policy.get("deadline"))
+
+    def network_progress(phase):
+        with (folder / "phases").open("a") as stream:
+            print(phase, file=stream)
+
+    NETWORK_PROGRESS.set(network_progress)
     history = History(folder, policy)
     server = FastMCP("history", log_level="WARNING")
     server.add_tool(history.search_history)

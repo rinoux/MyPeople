@@ -24,7 +24,9 @@
 
 **Updating on the same device** Give the new ZIP to the same agent and say “Update MyPeople and keep my settings.” No new channel code is needed.
 
-> Automatic replies cover paired contacts and current and future channel members. Without project limits, searches may include private chats.
+**Direct messages** use two-person channels. An admin can ask “Create a private channel with registered user bob” and share the invitation file with Bob. Existing pairs migrate automatically. The tray lists only your own direct contacts under 私聊.
+
+> Automatic replies cover current and future channel members, including direct contacts. Without project limits, searches may include private chats.
 
 <details>
 <summary>Terminal setup and self-test</summary>
@@ -56,7 +58,7 @@ Replace the URL and path. For a private CA add `--ca /absolute/path/ca.pem`. For
 | Test planning | Ask Alice which edge cases to cover for this change. |
 | Screenshots | Send Alice this redacted screenshot and ask if the warning is expected. |
 
-Up to 300 characters and one PNG or JPEG per question. Image questions require an updated Hub and an online recipient whose connected responders all support vision. Follow-ups reuse earlier image descriptions. Online means the inbox is connected. Delivered means the device received the message.
+Updated clients and Hub support 64 KiB of UTF-8 text per message. Each question can include one PNG or JPEG. Image questions require an updated Hub and an online recipient whose connected responders all support vision. Follow-ups reuse earlier image descriptions. Online means the inbox is connected. Delivered means the device received the message.
 
 ## Supported agents
 

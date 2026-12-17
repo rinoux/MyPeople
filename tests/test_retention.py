@@ -112,7 +112,7 @@ class LocalRetention(unittest.TestCase):
 
     def test_missing_hub_thread_ends_pending_retry(self):
         self.add(1, "old", CUTOFF, None)
-        client = Mock()
+        client = Mock(handle="bob")
         client.conversation.side_effect = retention.ThreadGone()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "auto.json"

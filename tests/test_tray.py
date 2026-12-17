@@ -8,10 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from mypeople import hub
 from mypeople.desktop import document
 from mypeople.dialogue import Result
 from mypeople.responder import process
-from mypeople.tray import history, initialize, notification, record, serve
+from mypeople.tray import history, initialize, notification, record, retry_failed, serve
 
 
 class Tray(unittest.TestCase):
@@ -77,6 +78,8 @@ class Tray(unittest.TestCase):
 
         def run(*args, **kwargs):
             args[-1]("verify:3")
+            args[-1]("network_retry")
+            args[-1]("network_resumed")
             return Result("answer", "核对完成")
 
         with (
@@ -100,7 +103,117 @@ class Tray(unittest.TestCase):
                 for c in client.call.call_args_list
             )
         )
+        self.assertIn("网络连接异常，正在重试", [e[1] for e in turn["events"]])
+        self.assertNotIn("network_retry", str(client.call.call_args_list))
         self.assertNotIn("verify:3", str(client.call.call_args_list))
+
+    def test_manual_retry_old_failure_once(self):
+        self.msg["created"] = 1
+        self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
+        self.db.execute("insert into jobs values(1,null,1,1,0)")
+        record(self.db, self.msg, "failed", "authentication")
+        seq = history(self.db)[0][0]["failure_seq"]
+        self.assertTrue(retry_failed(self.db, "1", str(seq)))
+        self.assertFalse(retry_failed(self.db, 1, seq))
+        self.assertFalse(history(self.db)[0][0]["done"])
+        client = Mock(tray=queue.SimpleQueue())
+        client.conversation.return_value = {"messages": [self.msg]}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "mypeople.responder.manager.run",
+                return_value=Result("answer", "核对完成"),
+            ),
+        ):
+            config = Path(tmp) / "test.auto.json"
+            config.write_text(
+                json.dumps({"from": ["alice"], "after": 0, "sources": ["all"]})
+            )
+            self.assertTrue(process(client, self.db, config))
+            self.assertFalse(process(client, self.db, config))
+        while not client.tray.empty():
+            _, *args = client.tray.get()
+            record(self.db, *args)
+        sends = [c.kwargs for c in client.call.call_args_list if c.args == ("send",)]
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(
+            (sends[0]["prior"], sends[0]["thread"], sends[0]["request_id"]),
+            (1, "thread", "mypeople-auto-1"),
+        )
+        self.assertEqual(history(self.db)[0][0]["state"], "answered")
+        self.assertFalse(retry_failed(self.db, 1, seq))
+
+    def test_manual_retry_rechecks_policy_and_stale_click(self):
+        self.db.execute("insert into jobs values(1,null,1,1,0)")
+        record(self.db, self.msg, "failed", "cli_exit")
+        seq = history(self.db)[0][0]["failure_seq"]
+        self.assertTrue(retry_failed(self.db, 1, seq))
+        self.db.execute("update jobs set done=1")
+        record(self.db, self.msg, "failed", "authentication")
+        self.assertFalse(retry_failed(self.db, 1, seq))
+        self.assertTrue(retry_failed(self.db, 1, history(self.db)[0][0]["failure_seq"]))
+        client = Mock(tray=queue.SimpleQueue())
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(process(client, self.db, Path(tmp) / "off.json"))
+        client.conversation.assert_not_called()
+        client.call.assert_called_once_with(
+            "report", mid=1, state="declined", detail="disabled"
+        )
+
+    def test_old_private_retry_respects_current_direct_policy(self):
+        self.db.execute("insert into jobs values(1,null,1,1,0)")
+        record(self.db, self.msg, "failed", "cli_exit")
+        self.assertTrue(retry_failed(self.db, 1, history(self.db)[0][0]["failure_seq"]))
+        channel = hub.direct_channel("me", "alice")
+        client = Mock(tray=queue.SimpleQueue())
+        client.conversation.return_value = {
+            "messages": [self.msg | {"channel": channel}]
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch(
+                "mypeople.responder.manager.run",
+                return_value=Result("answer", "不应发送"),
+            ) as run,
+        ):
+            config = Path(tmp) / "test.auto.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "default": {"from": ["*"], "after": 0, "sources": ["all"]},
+                        "channels": {channel: {"disabled": True}},
+                    }
+                )
+            )
+            self.assertTrue(process(client, self.db, config))
+            run.assert_not_called()
+        client.call.assert_called_once_with(
+            "report", mid=1, state="declined", detail="disabled"
+        )
+
+    def test_private_scope_change_before_sending(self):
+        channel = hub.direct_channel("me", "alice")
+        client = Mock(tray=queue.SimpleQueue(), handle="me")
+        client.conversation.return_value = {
+            "messages": [self.msg | {"channel": channel}]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "test.auto.json"
+            settings = {"default": {"from": ["*"], "after": 0, "sources": ["all"]}}
+            config.write_text(json.dumps(settings))
+
+            def disable(key, *args, **kwargs):
+                self.assertEqual(key[2], channel)
+                settings["channels"] = {channel: {"disabled": True}}
+                config.write_text(json.dumps(settings))
+                return Result("answer", "不应发送")
+
+            with patch("mypeople.responder.manager.run", side_effect=disable):
+                self.assertTrue(process(client, self.db, config))
+        self.assertFalse(any(c.args == ("send",) for c in client.call.call_args_list))
+        client.call.assert_called_with(
+            "report", mid=1, state="declined", detail="policy_changed"
+        )
 
     def test_ui_bundled(self):
         html = document()
@@ -135,9 +248,15 @@ class Tray(unittest.TestCase):
             packets = run()
             self.assertEqual(sum("notice" in item for item in packets), 1)
             client.tray.put(("online", True))
-            (restored,) = run()
+            client.tray.put(("ui", "ready"))
+            first, restored = run()
+            self.assertEqual(first, restored)
             self.assertTrue(restored["online"])
             self.assertEqual(restored["mode"], "仅异常")
             self.assertEqual(restored["threads"][0][0]["state"], "failed")
             self.assertNotIn("notice", restored)
             client.contacts.assert_not_called()
+            for event in ("show", "ready", "hide", "show"):
+                client.tray.put(("ui", event))
+            with patch("mypeople.tray.threading.Thread"):
+                self.assertEqual([p["openCount"] for p in run()], [1, 1, 2])

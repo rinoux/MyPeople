@@ -6,6 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from .dialogue import is_direct
 from .onboard import write
 
 
@@ -73,7 +74,12 @@ def initialize_defaults(client, roots=()):
 def effective(settings, channel):
     default = settings.get("default", {})
     if channel:
-        return settings.get("channels", {}).get(channel, default)
+        scopes = settings.get("channels", {})
+        if channel in scopes:
+            return scopes[channel]
+        if not is_direct(channel):
+            return default
+        # A migrated pair keeps the owner's private limits, including disabled and cursor.
     if "after" in settings or settings.get("disabled"):
         return {k: v for k, v in settings.items() if k not in ("default", "channels")}
     return default

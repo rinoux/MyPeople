@@ -17,9 +17,10 @@ from .dialogue import (
     FAILURES,
     INSUFFICIENT,
     INVESTIGATION_SECONDS,
-    MAX_QUESTION,
     MAX_ROUNDS,
     Result,
+    direct_channel,
+    valid_message,
 )
 from .index import SOURCES, connect, sync
 from .investigation import InvestigationManager, investigate, outside_scope
@@ -27,6 +28,7 @@ from .onboard import write
 from .query import Library
 from .reply_policy import effective
 from .retention import DAY, ThreadGone, prune
+from .runtime import NETWORK_PROGRESS
 from .tray import emit
 
 manager = InvestigationManager()
@@ -119,9 +121,12 @@ def process(client, db, config):
         return {**page, "messages": messages}
 
     def handle():
+        channel = msg.get("channel") or direct_channel(
+            msg["sender"], msg.get("recipient") or client.handle
+        )
         try:
             settings = json.loads(config.read_text()) if config.exists() else {}
-            policy = effective(settings, msg.get("channel"))
+            policy = effective(settings, channel)
             enabled = "after" in policy and mid > policy["after"]
             allowed = enabled and (
                 msg["sender"] in policy["from"] or policy["from"] == ["*"]
@@ -132,10 +137,7 @@ def process(client, db, config):
             return report("declined", "not_allowed" if enabled else "disabled")
         if not msg.get("tracked", True):
             return
-        if (
-            outside_scope(msg["body"])
-            or not 1 <= len(msg["body"].strip()) <= MAX_QUESTION
-        ):
+        if outside_scope(msg["body"]) or not valid_message(msg["body"]):
             return report("declined", "scope")
         thread = msg["thread"]
         page = conversation(thread)
@@ -167,6 +169,14 @@ def process(client, db, config):
             if "created" in msg
             else 0
         )
+        if attempts > 1 and isinstance(
+            getattr(client, "tray", None), queue.SimpleQueue
+        ):
+            retried = db.execute(
+                "select max(at) from duty where mid=? and state='manual_retry'", (mid,)
+            ).fetchone()[0]
+            if retried is not None:
+                age = max(0, int(time.time()) - retried)
         deadline = time.monotonic() + INVESTIGATION_SECONDS - age
         if not answer and age >= INVESTIGATION_SECONDS:
             return report("failed", "queue_timeout")
@@ -195,6 +205,10 @@ def process(client, db, config):
                             log("progress_unavailable", detail)
 
                 def progress(detail):
+                    if detail in ("network_retry", "network_resumed"):
+                        log("processing", detail)
+                        activity("processing", detail)
+                        return
                     if detail:
                         detail, _, count = detail.partition(":")
                         activity("processing", detail, count=int(count or 0))
@@ -207,7 +221,7 @@ def process(client, db, config):
                 threading.Thread(target=relay, daemon=True).start()
 
                 try:
-                    with DEADLINE.set(deadline):
+                    with DEADLINE.set(deadline), NETWORK_PROGRESS.set(progress):
                         if deadline <= time.monotonic():
                             raise TimeoutError
                         if typed or msg.get("image"):
@@ -222,7 +236,7 @@ def process(client, db, config):
                                     for m in history[:-1]
                                 ],
                             }
-                            key = (config, msg["sender"], msg.get("channel"), thread)
+                            key = (config, msg["sender"], channel, thread)
                             result = manager.run(
                                 key,
                                 history,
@@ -292,7 +306,7 @@ def process(client, db, config):
             return
         if (
             not config.exists()
-            or effective(json.loads(config.read_text()), msg.get("channel")) != policy
+            or effective(json.loads(config.read_text()), channel) != policy
         ):
             return report("declined", "policy_changed")
         if not owns_job():

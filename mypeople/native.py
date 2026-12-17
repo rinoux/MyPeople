@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import NO_WINDOW
+from .dialogue import remaining
 from .engines import launcher
 from .index import identity
 from .proxy import agent_env
@@ -78,7 +79,7 @@ def orca_matches(lib, term):
                 subprocess.check_output(
                     cmd + (["--cursor", cursor] if cursor else []),
                     env=agent_env(),
-                    timeout=5,
+                    timeout=remaining(30),
                     stderr=subprocess.DEVNULL,
                     creationflags=NO_WINDOW,
                 )

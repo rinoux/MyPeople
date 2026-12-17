@@ -95,9 +95,9 @@ class Library:
         ):
             raise ValueError("Invalid source or freshness")
         query = query.strip()
-        if len(query) > 300 or not 1 <= limit <= 50:
-            raise ValueError("Max query length 300, limit 1..50")
-        terms = list(dict.fromkeys(tokens(query)))[:40]
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        terms = list(dict.fromkeys(tokens(query)))
         with closing(connect(self.path)) as db:
             ages = {s: t for s, t in db.execute("select source,at from scans")}
             due = [

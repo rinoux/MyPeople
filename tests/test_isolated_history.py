@@ -114,9 +114,11 @@ class IsolatedHistoryTest(unittest.TestCase):
                 self.assertEqual(q, "原问题")
                 self.assertNotIn("192.168", str(evidence))
                 self.assertNotIn("秘密", str(evidence))
-            with self.assertRaises(ValueError):
-                h.fork_history(found[2]["session"])
-            self.assertEqual(ask.call_count, 3)
+            ask.return_value = "结论。" * 200
+            self.assertEqual(
+                h.fork_history(found[2]["session"])["answer"], ask.return_value
+            )
+            self.assertEqual(ask.call_count, 4)
             for hit in found:
                 h.read_history(hit["session"])
             h.search_history("讨论")
@@ -154,10 +156,19 @@ class IsolatedHistoryTest(unittest.TestCase):
             matches = h.search_history("松林")["matches"]
             self.assertEqual(len(matches), 5)
             self.assertTrue(all("松林验收" in x["text"] for x in matches))
-            self.assertFalse(h.search_history("后续变更")["matches"])
-            self.assertEqual(len(h.sessions), 5)
+            another = h.search_history("松林", offset=5)
+            self.assertEqual(len(another["matches"]), 5)
+            self.assertTrue(
+                set(h.sessions.values()).isdisjoint({x["session"] for x in matches})
+            )
+            later = h.search_history("后续变更")["matches"]
+            self.assertEqual(len(later), 1)
+            self.assertIn("后续变更", h.read_history(later[0]["session"])[0]["text"])
             with self.assertRaises(ValueError):
-                h.read_history(6)
+                h.read_history(matches[0]["session"])
+            self.assertEqual(
+                h.search_history("松林")["matches"][0]["session"], matches[0]["session"]
+            )
 
     def test_recover_after_one_fork_with_other_sessions_in_context(self):
         from mypeople.runtime import run
@@ -216,14 +227,47 @@ class IsolatedHistoryTest(unittest.TestCase):
             self.assertTrue(h.fork_history(hit["session"])["unavailable"])
             ask.assert_not_called()
 
-    def test_snapshot_can_request_one_scoped_expansion(self):
+    def test_full_pages_and_fresh_search(self):
+        messages = [("assistant", i, "松林进度" + str(i)) for i in range(1, 16)]
+        messages.append(("assistant", 16, "背景" * 500 + "结束标记 192.168.1.1"))
+        h = History(self.home, dict(self.policy, sources=["claude"]))
+
+        def sessions(home):
+            yield Session(
+                "a",
+                str(len(messages)),
+                "",
+                str(self.allowed),
+                len(messages),
+                lambda: iter(messages),
+            )
+
+        with patch.dict(SOURCES, {"claude": sessions}):
+            page = h.search_history("无命中", alternatives=["红枫", "枫叶", "松林"])
+            self.assertTrue(page["project_scoped"])
+            session = page["matches"][0]["session"]
+            first = h.read_history(session)
+            self.assertIn("结束标记", first[0]["text"])
+            self.assertNotIn("192.168", first[0]["text"])
+            second = h.read_history(session, before=first[-1]["seq"])
+            self.assertEqual([r["seq"] for r in first + second], list(range(16, 2, -1)))
+            messages.append(("assistant", 17, "新增回归"))
+            self.assertTrue(h.search_history("新增回归", refresh=True)["matches"])
+
+    def test_snapshot_can_request_multiple_scoped_expansions(self):
         self.policy["sources"] = ["claude"]
         h = History(self.home, self.policy)
         messages = [
             (
                 "assistant",
                 i,
-                "主题" if i == 1 else "hidden-fact" if i == 12 else "context",
+                "主题"
+                if i == 1
+                else "hidden-fact"
+                if i == 12
+                else "second-fact"
+                if i == 14
+                else "context",
             )
             for i in range(1, 26)
         ]
@@ -232,14 +276,13 @@ class IsolatedHistoryTest(unittest.TestCase):
             hit = h.search_history("主题")["matches"][0]
 
         def answer(engine, q, evidence):
-            return (
-                "核验成功"
-                if any("hidden-fact" in row["text"] for row in evidence)
-                else '{"lookup":"hidden-fact"}'
-            )
+            for term in ("hidden-fact", "second-fact"):
+                if not any(term in row["text"] for row in evidence):
+                    return json.dumps({"lookup": term})
+            return "核验成功"
 
         with patch("mypeople.history_agent.snapshot_answer", side_effect=answer) as ask:
             result = h.fork_history(hit["session"])
             self.assertTrue(result["expanded"])
             self.assertEqual(result["answer"], "核验成功")
-            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(ask.call_count, 3)

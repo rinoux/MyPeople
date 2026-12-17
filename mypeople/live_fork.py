@@ -133,7 +133,7 @@ def ask_owner(endpoint, parent):
     with socket.create_connection(("127.0.0.1", port), timeout=remaining()) as conn:
         conn.sendall(json.dumps([nonce, parent]).encode() + b"\n")
         with conn.makefile("rb") as f:
-            result = json.loads(f.read(65536))
+            result = json.load(f)
         if "failure" in result:
             raise ValueError(result["failure"])
         return result["answer"], result["continued"]

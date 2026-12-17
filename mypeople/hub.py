@@ -25,9 +25,11 @@ from starlette.websockets import WebSocketDisconnect
 KEEP_SECONDS = 7 * 86400
 MAX_ROUNDS = 3
 WINDOW = 15 * 60
-MAX_QUESTION = 300
+MESSAGE_BYTES = 64 * 1024
+# JSON escaping can take six bytes per input byte.
+SEND_FRAME = 6 * MESSAGE_BYTES + 16384
 IMAGE_BYTES = 2 * 1024 * 1024
-IMAGE_FRAME = 4 * ((IMAGE_BYTES + 2) // 3) + 16384
+IMAGE_FRAME = 4 * ((IMAGE_BYTES + 2) // 3) + SEND_FRAME
 
 
 def advance(last, prior, recipient, kind, age, owner_initiated=False):
@@ -76,8 +78,6 @@ CREATE TABLE IF NOT EXISTS shared_codes(
 CREATE TABLE IF NOT EXISTS channel_invites(
  handle TEXT NOT NULL, channel TEXT REFERENCES channels(name), owner TEXT NOT NULL REFERENCES users(handle),
  name TEXT NOT NULL,digest TEXT UNIQUE NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(channel,handle));
-CREATE TABLE IF NOT EXISTS contacts(a TEXT REFERENCES users(handle), b TEXT REFERENCES users(handle),
- PRIMARY KEY(a,b),CHECK(a<b));
 CREATE TABLE IF NOT EXISTS messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT NOT NULL,
  sender TEXT NOT NULL REFERENCES users(handle),recipient TEXT NOT NULL REFERENCES users(handle),
@@ -118,6 +118,29 @@ def initialize(path):
             db.execute(
                 "alter table messages add column channel text references channels(name)"
             )
+
+        with db:
+            db.execute("begin immediate")
+            if db.execute(
+                "select 1 from sqlite_master where type='table' and name='contacts'"
+            ).fetchone():
+                for left, right in db.execute("select a,b from contacts"):
+                    channel = add_pair(db, left, right)
+                    db.execute(
+                        """update messages set channel=? where channel is null and
+                      ((sender=? and recipient=?) or (sender=? and recipient=?))""",
+                        (channel, left, right, right, left),
+                    )
+                # An older Hub recreates contacts on rollback. Preserve its new pairs too.
+                if db.execute(
+                    "select 1 from sqlite_master where type='table' and name='legacy_contacts'"
+                ).fetchone():
+                    db.execute(
+                        "insert or ignore into legacy_contacts(a,b) select a,b from contacts"
+                    )
+                    db.execute("drop table contacts")
+                else:
+                    db.execute("alter table contacts rename to legacy_contacts")
 
 
 def request_digest(sender, key):
@@ -212,9 +235,30 @@ def change_token(path, handle, profile=None):
         db.execute("delete from devices where handle=?", (handle,))
 
 
+def direct_channel(left, right):
+    # Ordinary names are at most 48 characters, so the namespace cannot collide.
+    return "dm:" + digest("\0".join(sorted((left, right))))
+
+
+def is_direct(channel):
+    return bool(channel and channel.startswith("dm:") and len(channel) == 67)
+
+
+def add_pair(db, left, right):
+    if left == right:
+        raise ValueError("Choose two distinct users")
+    channel = direct_channel(left, right)
+    db.execute("insert or ignore into channels values(?)", (channel,))
+    db.executemany(
+        "insert or ignore into members values(?,?)", [(channel, left), (channel, right)]
+    )
+    db.execute("delete from shared_codes where channel=?", (channel,))
+    return channel
+
+
 def pair(path, left, right):
     with closing(connect(path)) as db, db:
-        db.execute("insert or ignore into contacts values(?,?)", sorted((left, right)))
+        return add_pair(db, left, right)
 
 
 def valid_channel(name):
@@ -282,6 +326,8 @@ def manage_updates(db, me, data):
         and not db.execute("select 1 from channels where name=?", (channel,)).fetchone()
     ):
         return error(404)
+    if is_direct(channel) and channel not in channels(db, me):
+        return error(404)
     if op == "update_status":
         members = {}
         for row in db.execute(
@@ -315,7 +361,7 @@ def manage_updates(db, me, data):
     )
 
 
-def directory(db, me, scope, modern=False):
+def directory(db, me, scope, modern=False, direct=False):
     mine = channels(db, me)
     if scope and scope not in mine:
         return error(404)
@@ -327,16 +373,13 @@ def directory(db, me, scope, modern=False):
         order by m.channel""",
         (me, me, scope, scope),
     ):
-        people.setdefault(row[0], {"handle": row[0], "name": row[1], "channels": []})[
-            "channels"
-        ].append(row[2])
-    if not scope:
-        for h, name in db.execute(
-            """select handle,name from users join contacts
-            on (a=? and b=handle) or (b=? and a=handle)""",
-            (me, me),
-        ):
-            people.setdefault(h, {"handle": h, "name": name, "channels": []})
+        person = people.setdefault(
+            row[0], {"handle": row[0], "name": row[1], "channels": []}
+        )
+        if direct or not is_direct(row[2]):
+            person["channels"].append(row[2])
+    if not direct:
+        mine = [c for c in mine if not is_direct(c)]
     # Read from devices so an update is visible in every shared channel immediately.
     visible = [me, *(h for h, person in people.items() if person["channels"])]
     versions = {h: [] for h in visible}
@@ -392,6 +435,13 @@ def accept(db, me, data):
             return error(409)
     shared = shared_channel(db, code)
     if shared:
+        if is_direct(shared[0]):
+            owner = db.execute(
+                "select owner from channel_owners where channel=?", (shared[0],)
+            ).fetchone()[0]
+            if me == owner or direct_channel(owner, me) != shared[0]:
+                return error(404)
+            db.execute("delete from shared_codes where channel=?", (shared[0],))
         db.execute("insert or ignore into members values(?,?)", (shared[0], me))
         return JSONResponse({"channel": shared[0]})
     row = db.execute(
@@ -427,14 +477,27 @@ def error(status):
 def manage(db, me, data):
     channel = data.get("channel")
     op = data["action"]
-    if (
+    if op == "create_direct":
+        peer = data.get("private_with")
+        if (
+            set(data) != {"action", "private_with"}
+            or not isinstance(peer, str)
+            or peer == me
+        ):
+            return error(400)
+        if not db.execute("select 1 from users where handle=?", (peer,)).fetchone():
+            return error(404)
+        channel = direct_channel(me, peer)
+    elif (
         not isinstance(channel, str)
-        or not valid_channel(channel)
+        or not (
+            valid_channel(channel) or (op != "create_channel" and is_direct(channel))
+        )
         or set(data) != {"action", "channel"}
     ):
         return error(400)
     db.execute("begin immediate")
-    if op == "create_channel":
+    if op in ("create_channel", "create_direct"):
         if not db.execute("select 1 from admins where handle=?", (me,)).fetchone():
             return error(404)
         if not db.execute(
@@ -450,6 +513,14 @@ def manage(db, me, data):
     if op == "revoke_code":
         db.execute("delete from shared_codes where channel=?", (channel,))
         return JSONResponse({"channel": channel, "active": False})
+    if (
+        is_direct(channel)
+        and db.execute(
+            "select count(*) from members where channel=?", (channel,)
+        ).fetchone()[0]
+        >= 2
+    ):
+        return error(409)
     now = int(time.time())
     if op == "issue_code":
         current = db.execute(
@@ -483,6 +554,8 @@ def enroll(db, user, token, data, now):
         return error(401)
     shared = shared_channel(db, invite)
     if shared:
+        if is_direct(shared[0]):
+            return error(401)
         name = data.get("name", "").strip()
         if (
             not re.fullmatch("[a-z][a-z0-9_-]{0,39}", user)
@@ -518,7 +591,7 @@ def enroll(db, user, token, data, now):
         db.execute("delete from channel_invites where digest=?", (digest(invite),))
         db.execute("insert into members values(?,?)", (pending["channel"], user))
     elif pending["owner"]:
-        db.execute("insert into contacts values(?,?)", sorted((user, pending["owner"])))
+        add_pair(db, user, pending["owner"])
     db.execute("delete from invitations where handle=?", (user,))
     return None
 
@@ -716,7 +789,13 @@ def dispatch(path, token, data, image_peers=None):
         op = data.get("action")
         if op in ("notify_update", "set_update_policy", "update_status"):
             return manage_updates(db, me, data)
-        if op in ("create_channel", "issue_code", "rotate_code", "revoke_code"):
+        if op in (
+            "create_channel",
+            "create_direct",
+            "issue_code",
+            "rotate_code",
+            "revoke_code",
+        ):
             return manage(db, me, data)
         scope = data.get("channel", "")
         if not isinstance(scope, str):
@@ -724,7 +803,13 @@ def dispatch(path, token, data, image_peers=None):
         if op == "join" and isinstance(data.get("code"), str):
             return accept(db, me, data)
         if op == "contacts":
-            return directory(db, me, scope, data.get("updater") == 2)
+            return directory(
+                db,
+                me,
+                scope,
+                data.get("updater") == 2,
+                data.get("direct_channels") is True,
+            )
         thread = data.get("thread", "")
         if not isinstance(thread, str) or len(thread) > 64:
             return error(400)
@@ -759,14 +844,28 @@ def dispatch(path, token, data, image_peers=None):
                 ).fetchone():
                     return error(404)
             if op == "inbox" and data.get("channels") is not True:
-                clause += " and channel is null"
+                clause += " and (channel is null or (length(channel)=67 and channel glob 'dm:*'))"
             rows = db.execute(
                 "select id,thread,sender,recipient,body,created,channel,(select digest from images where mid=messages.id) as image,kind,round_no,exists(select 1 from events where mid=messages.id and state='sent') as tracked from messages left join dialogue on mid=id where "
                 + clause
                 + " and id>? order by id limit 51",
                 (*args, after),
             )
-            items = [dict(r) for r in rows]
+            items = []
+            page_bytes = 0
+            for row in rows:
+                item = dict(row)
+                if data.get("direct_channels") is not True and is_direct(
+                    item["channel"]
+                ):
+                    item["channel"] = None
+                page_bytes += len(json.dumps(item, ensure_ascii=False).encode())
+                if len(items) == 50 or page_bytes > 900 * 1024:
+                    more = True
+                    break
+                items.append(item)
+            else:
+                more = False
             return JSONResponse(
                 {
                     **(
@@ -774,10 +873,10 @@ def dispatch(path, token, data, image_peers=None):
                         if data.get("updates") is True and op == "inbox"
                         else {}
                     ),
-                    "messages": items[:50],
+                    "messages": items,
                     "server_time": int(time.time()),
-                    "more": len(items) > 50,
-                    "after": items[min(49, len(items) - 1)]["id"] if items else after,
+                    "more": more,
+                    "after": items[-1]["id"] if items else after,
                 }
             )
         if op != "send":
@@ -833,7 +932,8 @@ def send_message(db, me, data, thread, scope, image_peers):
     )
     if (
         not isinstance(body, str)
-        or not 1 <= len(body.strip()) <= 1500
+        or not body.strip()
+        or len(body.encode()) > MESSAGE_BYTES
         or not isinstance(key, str)
         or not re.fullmatch("[a-zA-Z0-9_-]{8,80}", key)
         or not isinstance(to, str)
@@ -852,12 +952,9 @@ def send_message(db, me, data, thread, scope, image_peers):
         scope = row[2]
     if to == me:
         return error(404)
-    if scope:
-        if scope not in channels(db, me) or scope not in channels(db, to):
-            return error(404)
-    elif not db.execute(
-        "select 1 from contacts where a=? and b=?", sorted((me, to))
-    ).fetchone():
+    if not scope:
+        scope = direct_channel(me, to)
+    if scope not in channels(db, me) or scope not in channels(db, to):
         return error(404)
     prev = db.execute(
         "select * from messages where sender=? and request_id=?", (me, key)
@@ -873,7 +970,7 @@ def send_message(db, me, data, thread, scope, image_peers):
         ).fetchone()
         if (tuple(turn) if turn else (None, None)) != (kind, prior):
             return error(409)
-        if prev["channel"] != (scope or None) or (
+        if prev["channel"] != scope or (
             prev["recipient"],
             prev["body"],
             prev["parent"],
@@ -894,8 +991,6 @@ def send_message(db, me, data, thread, scope, image_peers):
         if kind in ("ask", "followup") and level < 2:
             return error(415)
     turn_no = 1
-    if kind in ("ask", "followup") and len(body) > MAX_QUESTION:
-        return error(400)
     if thread:
         last = db.execute(
             """select id,recipient,kind,round_no,created from messages left join dialogue on mid=id
@@ -927,7 +1022,7 @@ def send_message(db, me, data, thread, scope, image_peers):
     target = thread or uuid4().hex
     mid = db.execute(
         "insert into messages(thread,sender,recipient,body,created,request_id,parent,channel) values(?,?,?,?,?,?,?,?)",
-        (target, me, to, body, int(time.time()), key, thread, scope or None),
+        (target, me, to, body, int(time.time()), key, thread, scope),
     ).lastrowid
     if picture:
         db.execute("insert into images values(?,?,?)", (mid, image_hash, picture))
@@ -1061,8 +1156,8 @@ def app(path):
             if size > 16384 and not (
                 isinstance(data, dict)
                 and data.get("action") == "send"
-                and isinstance(data.get("image"), str)
-                and size - len(data["image"]) <= 16384
+                and isinstance(data.get("image", ""), str)
+                and size - len(data.get("image", "")) <= SEND_FRAME
             ):
                 raise ValueError
             if not isinstance(data, dict):
@@ -1139,6 +1234,7 @@ def app(path):
                             "action": "inbox",
                             "after": after,
                             "channels": data.get("channels") is True,
+                            "direct_channels": data.get("direct_channels") is True,
                             "updates": data.get("updates") is True,
                         },
                     )

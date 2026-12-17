@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 
 from . import NO_WINDOW
-from .dialogue import FAILURES, PHASES
+from .dialogue import FAILURES, PHASES, is_direct
 from .onboard import write
 from .retention import prune
 
@@ -18,6 +18,8 @@ MODES = ("全部通知", "仅异常", "静默")
 LABELS = {
     "received": "等待接单",
     "accepted": "已接单",
+    "network_retry": "网络连接异常，正在重试",
+    "network_resumed": "网络已恢复，继续调查",
     "retry": "连接中断，等待重试",
     "answered": "已答复",
     "clarify": "已请求补充",
@@ -55,13 +57,34 @@ def record(db, msg, state, detail="", reply="", count=0):
     return bool(inserted.rowcount)
 
 
+def retry_failed(db, mid, seq):
+    with db:
+        row = db.execute(
+            """update jobs set done=0,retry=0,answer=null
+            where id=? and done=1 and exists (
+              select 1 from duty d where d.mid=jobs.id and d.state='failed'
+              and d.seq=? and d.seq=(select max(seq) from duty where mid=d.mid)
+              and not exists(select 1 from duty where thread=d.thread and mid>d.mid))
+            returning id""",
+            (mid, seq),
+        ).fetchone()
+        if not row:
+            return False
+        db.execute(
+            """insert into duty(mid,thread,at,state,label,reply)
+            select mid,thread,?,'manual_retry','手动重试，等待接单','' from duty where seq=?""",
+            (int(time.time()), seq),
+        )
+    return True
+
+
 def history(db):
     rows = db.execute("""
-        select d.mid,i.payload,d.at,d.state,d.label,d.reply from duty d
+        select d.mid,i.payload,d.at,d.state,d.label,d.reply,d.seq from duty d
         join inbox i on i.id=d.mid order by d.seq
     """)
     threads = {}
-    for mid, payload, at, state, label, reply in rows:
+    for mid, payload, at, state, label, reply, seq in rows:
         msg = json.loads(payload)
         turns = threads.setdefault(msg["thread"], {})
         turn = turns.setdefault(
@@ -69,7 +92,9 @@ def history(db):
             {
                 "id": mid,
                 "sender": msg["sender"],
-                "channel": msg.get("channel") or "私聊",
+                "channel": "私聊"
+                if is_direct(msg.get("channel"))
+                else msg.get("channel") or "私聊",
                 "question": msg["body"],
                 "image": bool(msg.get("image")),
                 "number": msg.get("round_no") or 1,
@@ -77,6 +102,9 @@ def history(db):
             },
         )
         turn["events"].append([at, label])
+        if state == "manual_retry":
+            turn["started"] = at
+        turn["failure_seq"] = seq if state == "failed" else None
         turn.update(state=state, reply=reply, done=state in FINISHED)
     return [[turns[mid] for mid in sorted(turns)] for turns in threads.values()]
 
@@ -102,7 +130,7 @@ def initialize(db):
     """)
 
 
-def serve(client, stop):
+def serve(client, stop, wake=None):
     path = client.inbox_path
     with closing(sqlite3.connect(path, timeout=10)) as db:
         initialize(db)
@@ -112,19 +140,29 @@ def serve(client, stop):
             engine = json.loads(path.with_suffix(".engine.json").read_bytes())["kind"]
         except OSError, KeyError, ValueError, TypeError:
             engine = ""
-        status = {"me": client.handle, "engine": engine, "mode": mode, "online": False}
+        status = {
+            "me": client.handle,
+            "engine": engine,
+            "mode": mode,
+            "online": False,
+            "openCount": 0,
+        }
         events = client.tray
 
         def directory():
             try:
                 data = client.contacts()
+                # The private filter is per viewer. Never expose a shared roster of unrelated pairs.
+                data["channels"] = [c for c in data["channels"] if not is_direct(c)]
+                for person in data["contacts"]:
+                    person.pop("skill_versions", None)
+                    person["direct"] = not person["channels"] or any(
+                        is_direct(c) for c in person["channels"]
+                    )
                 events.put(
                     (
                         "members",
-                        {
-                            k: data[k]
-                            for k in ("channels", "contacts", "skill_versions")
-                        },
+                        {k: data[k] for k in ("channels", "contacts")},
                     )
                 )
             except OSError, ValueError, KeyError:
@@ -165,10 +203,20 @@ def serve(client, stop):
                     event = None
                 if event == "ui":
                     command = args[0]
-                    if command in ("show", "hide"):
+                    if command == "ready":
+                        dirty = True
+                        refresh = 0
+                    elif command in ("show", "hide"):
+                        if command == "show" and not visible:
+                            status["openCount"] += 1
+                            update["openCount"] = status["openCount"]
                         visible = command == "show"
                         refresh = 0
-                        dirty = visible
+                    elif command.startswith("retry:"):
+                        _, mid, seq = command.split(":")
+                        if retry_failed(db, mid, seq) and wake:
+                            wake.set()
+                        dirty = True
                     elif command in MODES:
                         write(pref, command.encode())
                         status["mode"] = command

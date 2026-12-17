@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from .desk import SECRET_REQUEST, requests_write
-from .dialogue import INSUFFICIENT, MAX_BODY, MAX_QUESTION, MAX_ROUNDS, WINDOW, Result
+from .dialogue import INSUFFICIENT, MAX_ROUNDS, WINDOW, Result, valid_message
 from .history_agent import SENSITIVE
 from .index import redact
 from .live_fork import ERRORS, LiveFork, workspace_check
@@ -27,7 +27,7 @@ class Investigation:
     mid: int
     candidate: list | None = None
     branch: LiveFork | None = None
-    excerpts: frozenset[int] = frozenset()
+    excerpts: frozenset[str] = frozenset()
     observations: dict = field(default_factory=dict)
 
     def read_images(self, client, history, engine, progress, audit):
@@ -84,7 +84,7 @@ class Investigation:
                 continued
                 and data.get("status") == "verified"
                 and isinstance(text, str)
-                and 0 < len(text.strip()) <= 180
+                and text.strip()
             ):
                 audit.update(
                     engine=self.branch.engine["kind"],
@@ -185,10 +185,10 @@ class InvestigationManager:
                 )
                 result = Result(
                     result.kind,
-                    (f"【第{missing}轮未读图】" + result.text)[
-                        : MAX_BODY - (len(result.body) - len(result.text))
-                    ],
+                    f"【第{missing}轮未读图】" + result.text,
                 )
+            if not valid_message(result.body):
+                result = OVERSIZE
             if result.kind == "clarify":
                 item.close()
                 item.candidate = None
@@ -257,7 +257,12 @@ PRIVATE = re.compile(
 
 
 def private(text):
-    return SECRET_REQUEST.search(text) or PRIVATE.search(text) or redact(text) != text
+    topic = re.sub(
+        r"(?i)(?:密码|令牌|token|cookie|密钥|凭据)(?=\s*(?:过期|刷新|失效|轮换|验证失败|重置流程|安全策略|校验失败))",
+        "",
+        text,
+    )
+    return SECRET_REQUEST.search(topic) or PRIVATE.search(text) or redact(text) != text
 
 
 LINK = re.compile(r"https?://[^\s<>\[\]]+", re.IGNORECASE)
@@ -293,8 +298,8 @@ def outside_scope(text):
 def investigate(
     policy, question, progress=None, *, engine=None, audit=None, dialogue=None
 ):
-    if not 1 <= len(question.strip()) <= MAX_QUESTION or outside_scope(question):
-        return Result("declined", "仅支持简短的只读问题，不能提供私密信息或执行操作。")
+    if not valid_message(question) or outside_scope(question):
+        return Result("declined", "仅支持只读问题，不能提供私密信息或执行操作。")
     if policy.get("local_only"):
         return Result("receipt", "接收端已设置为仅收件，不会自动检索历史或回答。")
     if not engine:
@@ -306,50 +311,67 @@ def investigate(
         audit.update(stats)
     if progress:
         progress("generate")
-    fingerprints = frozenset(h for text in snippets for h in spans(text))
+    excerpts = frozenset(text.strip() for text in snippets if text.strip())
     if policy.get("live"):
-        policy["excerpts"] = fingerprints
-    if len(answer.body) > MAX_BODY and not unsafe(answer.text, fingerprints):
+        policy["excerpts"] = excerpts
+    if not valid_message(answer.body) and answer.text:
         try:
             short = rewrite(
                 engine,
-                "压缩答复，保留结论、依据与不确定性，不得新增事实。",
+                "答复超过传输容量，请保留关键结论、依据与不确定性，整理为 64 KiB 内的摘要。",
                 answer.text,
             )
-            compact = Result(answer.kind, short)
-            if (
-                short.strip()
-                and len(compact.body) <= MAX_BODY
-                and not unsafe(short, fingerprints)
-            ):
-                return compact
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if str(exc) == "isolation":
                 raise
-        suffix = "…（仅展示部分答复）"
-        room = MAX_BODY - len(suffix) - (len(answer.body) - len(answer.text))
-        answer = Result(answer.kind, answer.text[:room] + suffix)
-    return validate(answer, fingerprints)
+            return OVERSIZE
+        answer = (
+            Result(answer.kind, "【摘要】" + short.strip())
+            if short.strip()
+            else OVERSIZE
+        )
+    return validate(answer, excerpts)
 
 
-def spans(text):
-    return (hash(text[i : i + 32]) for i in range(len(text) - 31))
+OVERSIZE = Result(
+    "insufficient", "答复超过单条消息容量，无法完整发送。请按主题拆分提问。"
+)
 
 
-def unsafe(answer, fingerprints):
-    return (
-        private(answer)
-        or SENSITIVE.search(answer)
-        or "[已隐藏]" in answer
-        or any(h in fingerprints for h in spans(answer))
-    )
-
-
-def validate(result, fingerprints):
+def validate(result, excerpts):
+    if not result.text.strip():
+        return INSUFFICIENT
+    if not valid_message(result.body):
+        return OVERSIZE
+    # Redact individual references, but never forward credentials or entire historical passages.
+    text = SENSITIVE.sub("[已隐藏]", result.text)
     if (
-        not result.text
-        or len(result.body) > MAX_BODY
-        or unsafe(result.text, fingerprints)
+        not text.replace("[已隐藏]", "").strip()
+        or private(text)
+        or redact(result.text) != result.text
     ):
         return INSUFFICIENT
-    return result
+    # Index only the bounded reply, then merge overlapping matches before masking.
+    width = 32
+    if excerpts and len(text) >= width:
+        windows = {text[i : i + width] for i in range(len(text) - width + 1)}
+        matches = set()
+        for excerpt in excerpts:
+            for i in range(len(excerpt) - width + 1):
+                part = excerpt[i : i + width]
+                if part in windows:
+                    matches.add(part)
+        if matches:
+            pieces = []
+            end = 0
+            for i in range(len(text) - width + 1):
+                if text[i : i + width] not in matches:
+                    continue
+                if not end or i > end:
+                    pieces.extend((text[end:i], "[已省略历史原文]"))
+                end = i + width
+            text = "".join(pieces) + text[end:]
+    visible = text.replace("[已省略历史原文]", "").replace("[已隐藏]", "")
+    if not visible.strip() or not valid_message(text):
+        return INSUFFICIENT
+    return Result(result.kind, text)
