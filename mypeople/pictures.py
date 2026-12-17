@@ -92,7 +92,7 @@ def describe(engine, raw):
     kind = engine["kind"]
     if not supports_vision(engine):
         return ""
-    deadline = time.monotonic() + remaining(100)
+    deadline = time.monotonic() + remaining()
     if kind == "workbuddy":
         result = read_picture(engine, workbuddy_image(raw), deadline)
         if result or time.monotonic() >= deadline:

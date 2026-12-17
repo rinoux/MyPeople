@@ -159,10 +159,10 @@ class Library:
                     args = [query]
                 sql = f"""select s.id,s.source,s.title,s.workspace,s.updated,m.seq,m.at,m.role,m.body
                         from {table} join sessions s on s.id=m.sid
-                        where {cond}{filters} order by {order} limit ?"""
+                        where {cond}{filters} order by {order},s.id,m.seq desc"""
                 seen = set()
                 excerpts = set()
-                for row in db.execute(sql, (*args, *params, limit * 30)):
+                for row in db.execute(sql, (*args, *params)):
                     if row["id"] in seen or not self.allows_workspace(row["workspace"]):
                         continue
                     hit = dict(row)

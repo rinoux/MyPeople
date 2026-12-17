@@ -292,6 +292,138 @@ class EngineTest(unittest.TestCase):
                 )
             call.assert_called_once()
 
+    def test_correct_step_after_bad_json(self):
+        import asyncio
+
+        from mypeople.broker import investigate
+
+        (self.root / "scope.json").write_text('{"probe":true}')
+        with patch(
+            "mypeople.runtime.execute",
+            side_effect=[
+                '{"tool":"search_history","args":{"query":"probe"}}',
+                "invalid",
+                '{"answer":"已查"}',
+            ],
+        ) as model:
+            self.assertEqual(
+                asyncio.run(
+                    investigate(
+                        {"kind": "agy"},
+                        self.root,
+                        "question",
+                        30,
+                        sys.executable,
+                        ["-I", "-m", "mypeople.history_agent", str(self.root)],
+                    )
+                ),
+                "已查",
+            )
+            self.assertIn("challenge", model.call_args.args[2])
+            self.assertIn("格式有误", model.call_args.args[2])
+
+    def test_retry_generation_only(self):
+        import time
+
+        from mypeople.dialogue import DEADLINE
+
+        with (
+            DEADLINE.set(time.monotonic() + 60),
+            patch("mypeople.runtime.time.sleep"),
+            patch(
+                "mypeople.runtime.generate", side_effect=[ValueError("cli_exit"), "ok"]
+            ) as model,
+        ):
+            self.assertEqual(
+                execute({"kind": "agy"}, self.root, "question", 60, snapshot=True), "ok"
+            )
+            self.assertEqual(model.call_count, 2)
+
+    def test_broker_keeps_evidence_after_thirteen_calls(self):
+        import asyncio
+
+        from mypeople.broker import investigate
+
+        (self.root / "scope.json").write_text('{"probe":true}')
+        actions = [
+            json.dumps({"tool": "search_history", "args": {"query": str(i)}})
+            for i in range(14)
+        ]
+        for last in (actions[0], '{"tool":"read_history","args":{}}'):
+            with patch(
+                "mypeople.runtime.execute",
+                side_effect=[*actions, last, last, '{"answer":"已有证据"}'],
+            ) as model:
+                answer = asyncio.run(
+                    investigate(
+                        {"kind": "agy"},
+                        self.root,
+                        "question",
+                        30,
+                        sys.executable,
+                        ["-I", "-m", "mypeople.history_agent", str(self.root)],
+                    )
+                )
+                self.assertEqual(answer, "已有证据")
+                final = model.call_args.args[2]
+                self.assertIn('"tools": {}', final)
+                self.assertEqual(final.count("challenge"), len(actions))
+
+    @unittest.skipIf(os.name == "nt", "POSIX test launcher")
+    def test_real_mcp_combines_three_sessions_with_one_fork(self):
+        from uuid import uuid4
+
+        home = self.root / "isolated"
+        project = home / "allowed"
+        project.mkdir(parents=True)
+        source = home / ".claude/projects/test"
+        source.mkdir(parents=True)
+        for text in ("计划验收", "周一开测", "周二失败", "无权查看"):
+            path = source / (str(uuid4()) + ".jsonl")
+            cwd = home if text == "无权查看" else project
+            path.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "type": role,
+                            "cwd": str(cwd),
+                            "message": {"role": role, "content": content},
+                        }
+                    )
+                    + "\n"
+                    for role, content in [("user", "青竹任务"), ("assistant", text)]
+                )
+            )
+        cli = self.root / "agy"
+        cli.write_text(
+            "#!"
+            + sys.executable
+            + """
+import sys,json
+prompt=json.load(sys.stdin)["message"]["content"]
+if '"steps":' not in prompt:
+    action="已核实单个会话"
+elif '"steps": []' in prompt:
+    action=json.dumps({"tool":"search_history","args":{"query":"青竹"}})
+else:
+    assert all(t in prompt for t in ("计划验收","周一开测","周二失败"))
+    assert "无权查看" not in prompt
+    action=json.dumps({"answer":"星期一开测，次日失败"} if "已核实单个会话" in prompt else {"tool":"fork_history","args":{"session":1}})
+print(json.dumps({"event":"result","result":{"response":action,"status":"SUCCESS"}}))
+"""
+        )
+        cli.chmod(0o700)
+        with patch.dict(os.environ, HOME=str(home)):
+            result, _, stats = run(
+                {"kind": "agy", "exe": str(cli)},
+                {"sources": ["claude"], "projects": [str(project)]},
+                "青竹进度？",
+            )
+        self.assertEqual(result.text, "星期一开测，次日失败")
+        self.assertEqual(stats["candidate_count"], 3)
+        self.assertEqual(len(stats["branches"]), 1)
+        self.assertFalse(stats["recovered"])
+
     def test_real_mcp_search_and_snapshot_for_broker(self):
         cli = self.root / "agy"
         cli.write_text(

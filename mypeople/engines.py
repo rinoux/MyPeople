@@ -9,6 +9,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from . import NO_WINDOW
 from .dialogue import INVESTIGATION_SECONDS, remaining
 from .onboard import write
 from .proxy import PROXY_KEYS, agent_env
@@ -42,6 +43,7 @@ def orca_agents():
             stderr=subprocess.DEVNULL,
             env=agent_env(),
             timeout=8,
+            creationflags=NO_WINDOW,
         )
         rows = json.loads(result)["result"]["agents"]
         agents = [
@@ -177,6 +179,7 @@ class DshRuntime(AgentRuntime):
             stderr=subprocess.DEVNULL,
             env=agent_env(),
             timeout=8,
+            creationflags=NO_WINDOW,
         ).decode()
         ids = re.findall(r"^- id: ([\w-]+)$", tree, re.MULTILINE)
         if len(ids) != tree.count("- id: ") or not {

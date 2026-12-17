@@ -19,6 +19,7 @@ from zipfile import ZipFile
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from . import NO_WINDOW
 from .onboard import HOSTS, write
 from .release_key import PUBLIC_KEY
 
@@ -193,6 +194,7 @@ def validate(candidate, current, info, client):
         stdin=subprocess.DEVNULL,
         check=True,
         timeout=240,
+        creationflags=NO_WINDOW,
     )
 
 

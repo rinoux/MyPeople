@@ -57,11 +57,13 @@ class Updates(unittest.TestCase):
 
     def test_windowless_listener_has_writable_stderr(self):
         def start(*args, stderr, **kwargs):
+            self.assertEqual(kwargs["creationflags"], 0x08000000)
             stderr.write(b"connected\n")
             return Mock()
 
         with (
             patch.object(launcher.sys, "platform", "win32"),
+            patch.object(launcher, "NO_WINDOW", 0x08000000),
             patch.object(launcher.subprocess, "Popen", side_effect=start),
         ):
             service = launcher.Service(self.new, ["--daemon"])

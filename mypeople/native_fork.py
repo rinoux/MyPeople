@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
+from . import NO_WINDOW
 from .dialogue import remaining
 from .proxy import agent_env
 from .runtime import agy_sessions, claude_output, command
@@ -28,6 +29,7 @@ async def agy_branch(exe, folder, parent, *, picture=None):
         stderr=-3,
         limit=2**21,
         env=agent_env(),
+        creationflags=NO_WINDOW,
     )
 
     async def call(i, method, **params):
@@ -58,7 +60,7 @@ async def agy_branch(exe, folder, parent, *, picture=None):
         raise ValueError("acp closed")
 
     try:
-        async with asyncio.timeout(remaining(100 if picture else 14)):
+        async with asyncio.timeout(remaining() if picture else remaining(14)):
             caps = (
                 await call(1, "initialize", protocolVersion=1, clientCapabilities={})
             )["agentCapabilities"]
@@ -99,6 +101,7 @@ async def agy_branch(exe, folder, parent, *, picture=None):
                 check=True,
                 timeout=8,
                 env=agent_env(),
+                creationflags=NO_WINDOW,
             )
 
 
@@ -133,6 +136,7 @@ def agy_answer(cmd, folder, key, prompt):
             cwd=folder,
             timeout=seconds,
             stderr=-3,
+            creationflags=NO_WINDOW,
         )
         results = []
         for line in out.splitlines():
@@ -160,6 +164,7 @@ def agy_answer(cmd, folder, key, prompt):
             stdin=-3,
             stdout=-3,
             stderr=-3,
+            creationflags=NO_WINDOW,
         )
         if child in agy_sessions():
             raise ValueError("cleanup")
@@ -185,6 +190,7 @@ def follow(engine, source, question):
                 env=agent_env(),
                 timeout=remaining(),
                 stderr=-3,
+                creationflags=NO_WINDOW,
             )
             events = [
                 json.loads(line) for line in data.splitlines() if line.startswith(b"{")
@@ -209,6 +215,7 @@ def follow(engine, source, question):
                     "MYPEOPLE_WORKER_MS": str(max(1, int(seconds * 1000) - 1000)),
                 },
                 stderr=-3,
+                creationflags=NO_WINDOW,
             ).decode()
         else:
             raise ValueError("unsupported")
@@ -287,6 +294,7 @@ def seeded_answer(engine, question, evidence):
                 stderr=-3,
                 timeout=remaining(),
                 env=agent_env(),
+                creationflags=NO_WINDOW,
             )
             .decode()
             .strip()

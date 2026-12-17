@@ -27,8 +27,9 @@ class TestDialogue(unittest.TestCase):
         self.q = self.send("alice", "ask", "哪个版本？")
         self.thread = self.q["thread"]
 
-    def send(self, user, kind, body, prev=None, status=201, key=None):
+    def send(self, user, kind, body, prev=None, status=201, key=None, **extra):
         args = {"request_id": key or uuid.uuid4().hex, "body": body, "action": "send"}
+        args.update(extra)
         if self.thread:
             args["thread"] = self.thread
         else:
@@ -97,6 +98,59 @@ class TestDialogue(unittest.TestCase):
             )["messages"]
             self.assertEqual([r["round_no"] for r in rows], [1, 2, 3])
             self.assertTrue(all(bool(r["tracked"]) == (user == "bob") for r in rows))
+
+    def test_owner_followup_beyond_automatic_rounds(self):
+        q = self.q
+        for i in range(1, 4):
+            reply = self.send("bob", "answer", "已核实", q)
+            if i < 3:
+                q = self.send("alice", "followup", f"问题{i}", reply)
+        with patch("mypeople.hub.time.time", return_value=9999999999):
+            self.send("alice", "followup", "继续", reply, 409)
+            self.send("alice", "followup", "继续", reply, 400, owner_initiated="true")
+            fourth = self.send(
+                "alice", "followup", "哪个版本？", reply, owner_initiated=True
+            )
+            self.send("alice", "followup", "过期", reply, 409, owner_initiated=True)
+            last = self.send("bob", "answer", "第四轮", fourth)
+            self.send("alice", "followup", "自动再问", last, 409)
+
+    def test_unmarked_social_reply_and_long_answer(self):
+        from mypeople.investigation import investigate
+
+        policy = {"sources": ["all"]}
+        engine = {"kind": "agy"}
+        with patch(
+            "mypeople.runtime.execute", side_effect=["你好", "【直接答复】你好呀"]
+        ) as model:
+            self.assertEqual(investigate(policy, "你好", engine=engine).text, "你好呀")
+            self.assertTrue(model.call_args.kwargs["snapshot"])
+        draft = "较长的建议。" * 100
+        with patch(
+            "mypeople.runtime.execute", return_value="【直接答复】" + draft
+        ) as model:
+            self.assertEqual(investigate(policy, "给个建议", engine=engine).text, draft)
+            model.assert_called_once()
+        with patch(
+            "mypeople.runtime.execute",
+            side_effect=["【直接答复】" + draft * 3, ValueError("cli_exit")],
+        ):
+            partial = investigate(policy, "给个建议", engine=engine)
+            self.assertEqual(len(partial.body), 1500)
+            self.assertIn("仅展示部分", partial.text)
+        for reply in ["已核实", "https://example.org"]:
+            with patch(
+                "mypeople.runtime.execute",
+                side_effect=["【直接答复】" + draft * 3, reply],
+            ):
+                result = investigate(policy, "给个建议", engine=engine)
+                self.assertEqual(result.kind, "answer")
+                self.assertNotIn("https://", result.body)
+                self.assertTrue(
+                    result.text == "已核实"
+                    if reply == "已核实"
+                    else result.text.endswith("（仅展示部分答复）")
+                )
 
     def test_stale_and_expiry(self):
         c = self.send("bob", "clarify", "哪个项目？", self.q)
@@ -236,6 +290,8 @@ class TestDialogue(unittest.TestCase):
             for invalid in ("进度如何？", dict(q, round=3), None):
                 with self.assertRaises(ValueError):
                     runtime.run(engine, policy, invalid)
+            execute.return_value = "【证据不足】缺少版本信息。"
+            self.assertEqual(runtime.run(engine, policy, q)[0].kind, "insufficient")
             execute.return_value = "已解决"
             with self.assertRaisesRegex(ValueError, "no_search"):
                 runtime.run(engine, policy, q)

@@ -5,6 +5,16 @@ from mypeople.codex_fork import Codex
 
 
 class ForkTest(unittest.TestCase):
+    def test_search_collects_later_pages(self):
+        self.c.ask = Mock(
+            side_effect=[
+                {"data": [1], "nextCursor": "next"},
+                {"data": [2], "nextCursor": None},
+            ]
+        )
+        self.assertEqual(self.c.search("主题"), [1, 2])
+        self.assertEqual(self.c.ask.call_args.kwargs["cursor"], "next")
+
     def setUp(self):
         self.c = Codex.__new__(Codex)
         self.c.folder = "/tmp"

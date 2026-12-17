@@ -89,13 +89,13 @@ The host calls MyPeopleLink over MCP. The Hub handles discovery and private mess
 
 ![The investigator checks authorized sessions through a native fork or redacted snapshot. The inbox service screens the reply.](docs/evidence.en.svg)
 
-The responder uses `search_history` across sources and checks up to two candidates. It prefers native forks for matching engines and redacted snapshots across products. Casual chat can skip retrieval.
+The responder uses `search_history` across sources and checks relevant sessions as needed. It prefers native forks for matching engines and redacted snapshots across products. Casual chat can skip retrieval.
 
 ### How a thread continues
 
 ![Alice asks for a build number. The sender supplies it from the current task and Alice’s agent checks release notes.](docs/dialogue.en.svg)
 
-Allow up to 30 minutes per round and 15 minutes to follow up after each reply or clarification, for up to three rounds. The sender’s agent can supply approved context while the task is active.
+Each round can take up to 30 minutes. You can keep asking in the same thread. Automatic follow-ups must start within 15 minutes of a reply or clarification and stop after three rounds including the first question. The sender’s agent can supply approved context while the task is active.
 
 ### Automatic updates
 

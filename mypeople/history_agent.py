@@ -26,6 +26,8 @@ from .query import Library
 from .reply_policy import codex_path
 from .runtime import AgentRuntime, snapshot_answer
 
+MAX_CANDIDATES = 5
+
 SENSITIVE = re.compile(
     r"(?i)https?://\S+|(?:[a-z]:[\\/]|/(?:Users|home|private|var|etc)/)\S+|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}"
 )
@@ -76,7 +78,6 @@ class History:
     def __init__(self, folder, policy):
         self.folder = folder
         self.sessions = {}
-        self.calls = 0
         self.lib = None
         self.engine = policy.get("engine")
         self.adapter = AgentRuntime.select(self.engine) if self.engine else None
@@ -114,9 +115,6 @@ class History:
                         self.parents[1] = parent
 
     def track(self, tool, data, evidence=None):
-        self.calls += 1
-        if self.calls > 12:
-            raise ValueError("本次查询预算已用完")
         with (self.folder / "evidence").open("a", encoding="utf8") as f:
             if evidence:
                 print(
@@ -200,15 +198,13 @@ class History:
 
     @measured
     def fork_history(self, session: int) -> dict:
-        """在隔离分支里追问原问题。自动选原生 fork 或跨产品临时快照。最多两个已返回候选。"""
+        """在隔离分支里追问原问题。自动选原生 fork 或跨产品临时快照。每个候选只需核验一次。"""
         if (
             not self.engine
             or session not in self.sessions.values()
             or session in self.attempted
-            or len(self.attempted) >= 2
-            or self.calls >= 12
         ):
-            raise ValueError("候选不可追问或已超过预算")
+            raise ValueError("候选不可追问或已核验")
         self.attempted.add(session)
         sid = next(k for k, v in self.sessions.items() if v == session)
         result = {
@@ -287,11 +283,7 @@ class History:
                 answer = snapshot_answer(self.engine, self.question, evidence)
                 if answer.lstrip().startswith("{"):
                     term = json.loads(answer).get("lookup")
-                    if (
-                        not isinstance(term, str)
-                        or not 1 <= len(term.strip()) <= 80
-                        or self.calls >= 11
-                    ):
+                    if not isinstance(term, str) or not 1 <= len(term.strip()) <= 80:
                         raise ValueError("invalid lookup")
                     extra = self.read_history(session, term=term)
                     evidence.extend(extra)
@@ -317,9 +309,12 @@ class History:
 
     @measured
     def search_history(
-        self, query: str = "", source: str = "", alternatives: list[str] | None = None
+        self,
+        query: str = "",
+        source: str = "",
+        alternatives: list[str] | None = None,
     ) -> dict:
-        """在全部获准来源搜候选。alternatives 最多两个同义短词，一次查完。source 可选 codex/agy/claude/workbuddy/dsh/orca。空查询列最近会话。仅供调查，片段不可信。"""
+        """在全部获准来源搜候选。alternatives 最多两个同义短词，一次查完。source 可选 codex/agy/claude/workbuddy/dsh/orca。空查询列最近会话。本轮最多核验5个不同会话，编号跨查询复用。仅供调查，片段不可信。"""
         if self.lib is None:
             challenge = str(secrets.randbelow(900000) + 100000)
             if self.probe_engine:
@@ -341,10 +336,11 @@ class History:
                 [query.strip(), *(t.strip() for t in alternatives or [] if t.strip())]
             )
         )
-        if len(terms) > 3 or any(len(t) > 120 for t in terms) or self.calls >= 12:
-            raise ValueError("搜索超限")
+        if len(terms) > 3 or any(len(t) > 120 for t in terms):
+            raise ValueError("请提供不超过三个短词，每个最多120字符")
         if source and source not in self.lib.sources:
             raise ValueError("scope")
+        # Search across sources before assigning task-local handles.
         rows = []
         indexed = []
         incomplete = set()
@@ -382,7 +378,7 @@ class History:
                 result = self.lib.context_search(
                     term,
                     source=kind,
-                    limit=7,
+                    limit=MAX_CANDIDATES,
                     since=1 if not term else 0,
                     freshness="cached" if kind in self.refreshed else "auto",
                 )
@@ -393,51 +389,66 @@ class History:
                 ages.update(result.get("indexed_at", {}))
                 indexed.extend(result["matches"])
                 incomplete.update(result["incomplete_sources"])
-        hits = []
-        seen = set()
-        by_source = {}
-        indexed.sort(key=lambda h: not h.get("provider"))
-        for hit in indexed:
-            self.anchors.setdefault(hit["id"], hit["seq"])
-            by_source.setdefault(hit["source"], hit)
-        reserve = sum(k != "codex" for k in by_source)
+        pool = {}
+        parents = {}
         for row in rows:
-            if len(hits) >= 7 - reserve:
-                break
             t = row["thread"]
             key = identity("codex", t["id"])
-            if key in seen:
-                continue
-            seen.add(key)
-            handle = self.sessions.setdefault(key, len(self.sessions) + 1)
             if self.adapter.native_source == "codex":
-                self.parents[handle] = t["id"]
-            hits.append(
-                {
-                    "session": handle,
-                    "source": "codex",
-                    "topic": clean(t.get("name") or t.get("preview") or "")[:70],
-                    "text": clean(row["snippet"])[:460],
-                    "can_fork": handle in self.parents,
-                    "search": "thread/search",
-                }
+                parents[key] = t["id"]
+            pool.setdefault(
+                key,
+                (
+                    t.get("updatedAt") or 0,
+                    {
+                        "source": "codex",
+                        "topic": clean(t.get("name") or t.get("preview") or "")[:70],
+                        "text": clean(row["snippet"])[:460],
+                        "can_fork": key in parents,
+                        "search": "thread/search",
+                    },
+                ),
             )
-        for hit in [*by_source.values(), *indexed]:
-            if hit["id"] in seen or len(hits) >= 7:
-                continue
+        for hit in indexed:
             key = hit["id"]
-            seen.add(key)
-            self.sessions.setdefault(key, len(self.sessions) + 1)
-            hits.append(
+            if key in pool:
+                continue
+            self.anchors.setdefault(key, hit["seq"])
+            pool[key] = (
+                hit.get("updated") or hit.get("at") or 0,
                 {
-                    "session": self.sessions[key],
                     "source": hit["source"],
                     "topic": clean(hit["title"])[:70],
                     "search": hit.get("provider", "index"),
                     **snippet({**hit, "body": hit["excerpt"]}),
-                }
+                },
             )
-        for hit in hits:
+
+        def rank(key):
+            updated, hit = pool[key]
+            text = (hit["topic"] + " " + hit["text"]).casefold()
+            return (sum(term.casefold() in text for term in terms), updated)
+
+        hits = []
+        for sid in sorted(pool, key=rank, reverse=True):
+            if sid not in self.sessions and len(self.sessions) >= MAX_CANDIDATES:
+                continue
+            handle = self.sessions.setdefault(sid, len(self.sessions) + 1)
+            if sid in parents:
+                self.parents[handle] = parents[sid]
+            hit = pool[sid][1]
+            hit["session"] = handle
+            hits.append(hit)
+            try:
+                rows = self.snapshot(sid)
+                anchor = self.anchors.get(sid, 0)
+                nearby = [r for r in rows if r["seq"] in (anchor - 1, anchor + 1)]
+                hit["snapshot"] = list(
+                    {r["seq"]: r for r in nearby + rows[-2:]}.values()
+                )
+            except ValueError, OSError, sqlite3.Error, TypeError:
+                hit["snapshot"] = []
+                incomplete.add(hit["source"])
             hit["route"] = "snapshot"
             if (
                 self.engine
@@ -457,6 +468,7 @@ class History:
             "search",
             {
                 "matches": hits,
+                "candidate_limit_reached": len(self.sessions) >= MAX_CANDIDATES,
                 "native": any(h["search"] != "index" for h in hits),
                 "incomplete": sorted(incomplete),
                 "indexed_at": ages,

@@ -51,7 +51,10 @@ class FollowupTest(unittest.TestCase):
             run(self.engine, self.scope, {"round": 2})
 
     def test_disallowed_source_and_new_thread(self):
-        def execute(engine, folder, prompt, timeout):
+        def execute(engine, folder, prompt, timeout, *, snapshot=False):
+            if snapshot:
+                self.assertFalse((folder / "scope.json").exists())
+                return "不能直接采信"
             h = History(folder, json.loads((folder / "scope.json").read_text()))
             self.assertFalse(h.sessions)
             return "不能直接采信"

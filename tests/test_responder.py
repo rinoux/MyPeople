@@ -47,6 +47,69 @@ class TestReply(unittest.TestCase):
             self.assertTrue(process(self.client, self.db, self.config))
         self.client.reply.assert_called_once()
 
+    def test_interrupted_claim_can_resume_within_round(self):
+        db = sqlite3.connect(self.config.with_suffix(".sqlite"))
+        self.addCleanup(db.close)
+        self.db.commit()
+        self.db.backup(db)
+        with (
+            patch("mypeople.responder.time.time", return_value=1000),
+            patch("mypeople.responder.investigate", side_effect=SystemExit),
+        ):
+            with self.assertRaises(SystemExit):
+                process(self.client, db, self.config)
+            self.assertFalse(process(self.client, db, self.config))
+        with (
+            patch("mypeople.responder.time.time", return_value=1046),
+            patch(
+                "mypeople.responder.investigate", return_value=Result("answer", "ok")
+            ),
+        ):
+            self.assertTrue(process(self.client, db, self.config))
+        self.client.reply.assert_called_once()
+
+    def test_slow_progress_cannot_block_final_reply(self):
+        import threading
+
+        self.msg["tracked"] = True
+        self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
+        entered, released = threading.Event(), threading.Event()
+
+        def report(action, **fields):
+            if fields.get("state") == "processing":
+                entered.set()
+                released.wait(3)
+
+        def investigate(policy, body, progress, **kwargs):
+            progress("search")
+            self.assertTrue(entered.wait(1))
+            for _ in range(100):
+                progress("review")
+            return Result("answer", "ok")
+
+        self.client.call.side_effect = report
+        self.client.reply.side_effect = lambda *args: released.set()
+        with patch("mypeople.responder.investigate", side_effect=investigate):
+            self.assertTrue(process(self.client, self.db, self.config))
+        self.assertTrue(released.is_set())
+
+    def test_previous_worker_cannot_report_failure_after_takeover(self):
+        self.msg["tracked"] = True
+        self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
+
+        def takeover(*args, **kwargs):
+            self.db.execute("update jobs set attempts=attempts+1")
+            raise ValueError("cli_exit")
+
+        with patch("mypeople.responder.investigate", side_effect=takeover):
+            process(self.client, self.db, self.config)
+        self.client.call.assert_called_once_with(
+            "report", mid=3, state="accepted", detail=""
+        )
+        self.assertEqual(
+            self.db.execute("select attempts,done from jobs").fetchone(), (2, 0)
+        )
+
     def test_failure_reports_only_known_details(self):
         self.msg["tracked"] = True
         self.db.execute("update inbox set payload=?", (json.dumps(self.msg),))
@@ -359,7 +422,12 @@ class TestReply(unittest.TestCase):
             for i, s in enumerate(["sent", "delivered", "accepted", "answered"], 1)
         ]
         sockets = [MagicMock(), MagicMock()]
-        self.client.socket.side_effect = sockets
+        self.client.socket.side_effect = [
+            sockets[0],
+            TimeoutError(),
+            OSError(),
+            sockets[1],
+        ]
         sockets[0].__enter__.return_value.recv.side_effect = [
             json.dumps({"events": events[:2], "message": None}),
             OSError("disconnected"),
@@ -369,7 +437,8 @@ class TestReply(unittest.TestCase):
             json.dumps({"events": events, "message": self.msg}),
         ]
         received = []
-        result = Link.wait_reply(self.client, "t", 3, 10, received.append)
+        with patch("mypeople.link.time.sleep"):
+            result = Link.wait_reply(self.client, "t", 3, 10, received.append)
         self.assertEqual(result["status"], "answered")
         self.assertEqual(received, events)
         self.client.send.assert_not_called()

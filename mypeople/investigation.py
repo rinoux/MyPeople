@@ -10,13 +10,13 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from .desk import SECRET_REQUEST, requests_write
-from .dialogue import INSUFFICIENT, MAX_QUESTION, MAX_ROUNDS, WINDOW, Result
+from .dialogue import INSUFFICIENT, MAX_BODY, MAX_QUESTION, MAX_ROUNDS, WINDOW, Result
 from .history_agent import SENSITIVE
 from .index import redact
 from .live_fork import ERRORS, LiveFork, workspace_check
 from .pictures import describe, download
 from .reply_policy import effective
-from .runtime import RECEIPT, AgentRuntime
+from .runtime import RECEIPT, AgentRuntime, rewrite
 from .runtime import run as run_agent
 
 
@@ -183,7 +183,12 @@ class InvestigationManager:
                 missing = "、".join(
                     str(m["round"]) for m in images if not m["description"]
                 )
-                result = Result(result.kind, f"【第{missing}轮未读图】" + result.text)
+                result = Result(
+                    result.kind,
+                    (f"【第{missing}轮未读图】" + result.text)[
+                        : MAX_BODY - (len(result.body) - len(result.text))
+                    ],
+                )
             if result.kind == "clarify":
                 item.close()
                 item.candidate = None
@@ -304,6 +309,26 @@ def investigate(
     fingerprints = frozenset(h for text in snippets for h in spans(text))
     if policy.get("live"):
         policy["excerpts"] = fingerprints
+    if len(answer.body) > MAX_BODY and not unsafe(answer.text, fingerprints):
+        try:
+            short = rewrite(
+                engine,
+                "压缩答复，保留结论、依据与不确定性，不得新增事实。",
+                answer.text,
+            )
+            compact = Result(answer.kind, short)
+            if (
+                short.strip()
+                and len(compact.body) <= MAX_BODY
+                and not unsafe(short, fingerprints)
+            ):
+                return compact
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if str(exc) == "isolation":
+                raise
+        suffix = "…（仅展示部分答复）"
+        room = MAX_BODY - len(suffix) - (len(answer.body) - len(answer.text))
+        answer = Result(answer.kind, answer.text[:room] + suffix)
     return validate(answer, fingerprints)
 
 
@@ -311,15 +336,20 @@ def spans(text):
     return (hash(text[i : i + 32]) for i in range(len(text) - 31))
 
 
-def validate(result, fingerprints):
-    answer = result.text
-    if (
-        not answer
-        or len(answer) > 400
-        or private(answer)
+def unsafe(answer, fingerprints):
+    return (
+        private(answer)
         or SENSITIVE.search(answer)
         or "[已隐藏]" in answer
         or any(h in fingerprints for h in spans(answer))
+    )
+
+
+def validate(result, fingerprints):
+    if (
+        not result.text
+        or len(result.body) > MAX_BODY
+        or unsafe(result.text, fingerprints)
     ):
         return INSUFFICIENT
     return result

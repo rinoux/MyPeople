@@ -40,7 +40,7 @@ class InvestigationTest(unittest.TestCase):
         ):
             with DEADLINE.set(1000):
                 snapshot_answer(self.engine, "test", [])
-                self.assertEqual(execute.call_args.args[-1], 300)
+                self.assertEqual(execute.call_args.args[-1], 900)
             with DEADLINE.set(107):
                 snapshot_answer(self.engine, "test", [])
                 self.assertEqual(execute.call_args.args[-1], 7)

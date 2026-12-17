@@ -75,7 +75,7 @@ class IsolatedHistoryTest(unittest.TestCase):
 
     def test_six_sources_and_isolation(self):
         def sessions(home):
-            for i in range(9):
+            for i in range(19):
                 yield Session(
                     str(i),
                     "rev",
@@ -84,7 +84,7 @@ class IsolatedHistoryTest(unittest.TestCase):
                     2,
                     lambda: iter(
                         [
-                            ("user", 1, "方案讨论"),
+                            ("user", 1, "背景" * 60 + "方案讨论"),
                             ("resource", "tool", "秘密"),
                             ("assistant", 2, "完成 192.168.1.1"),
                         ]
@@ -94,15 +94,21 @@ class IsolatedHistoryTest(unittest.TestCase):
         self.enterContext(patch.dict(SOURCES, {s: sessions for s in SOURCES}))
         h = History(self.home, self.policy)
         h.native_disabled = True
-        found = h.search_history("方案")["matches"]
-        self.assertEqual({x["source"] for x in found}, set(SOURCES))
-        self.assertLessEqual(len(found), 7)
+        page = h.search_history("方案")
+        found = page["matches"]
+        self.assertTrue(page["candidate_limit_reached"])
+        self.assertEqual(len(found), 5)
+        self.assertEqual(set(page["indexed_at"]), set(SOURCES))
+        self.assertEqual(len(h.sessions), 5)
+        self.assertTrue(all(x["snapshot"] and "方案" in x["text"] for x in found))
+        self.assertNotIn("秘密", str(found))
+        self.assertNotIn("192.168", str(found))
         with self.assertRaises(ValueError):
-            h.fork_history(99)
+            h.fork_history(999)
         with patch(
             "mypeople.history_agent.snapshot_answer", return_value="结论"
         ) as ask:
-            for hit in found[:2]:
+            for hit in found[:3]:
                 self.assertEqual(h.fork_history(hit["session"])["route"], "snapshot")
                 _engine, q, evidence = ask.call_args.args
                 self.assertEqual(q, "原问题")
@@ -110,7 +116,92 @@ class IsolatedHistoryTest(unittest.TestCase):
                 self.assertNotIn("秘密", str(evidence))
             with self.assertRaises(ValueError):
                 h.fork_history(found[2]["session"])
-            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(ask.call_count, 3)
+            for hit in found:
+                h.read_history(hit["session"])
+            h.search_history("讨论")
+            self.assertEqual(len(h.sessions), 5)
+            self.assertTrue(h.search_history("方案")["matches"])
+            self.assertEqual(h.fork_history(found[3]["session"])["route"], "snapshot")
+
+    def test_top_five_across_searches_keep_the_matching_passage(self):
+        def sessions(home):
+            for i in range(96):
+                yield Session(
+                    str(i),
+                    "rev",
+                    "",
+                    str(self.allowed),
+                    i + 1,
+                    lambda i=i: iter(
+                        [
+                            ("user", 1, "背景" * 80 + "松林验收" + str(i)),
+                            ("assistant", 2, "确认"),
+                        ]
+                    ),
+                )
+            yield Session(
+                "extra",
+                "rev",
+                "",
+                str(self.allowed),
+                100,
+                lambda: iter([("user", 1, "后续变更")]),
+            )
+
+        with patch.dict(SOURCES, {"claude": sessions}):
+            h = History(self.home, dict(self.policy, sources=["claude"]))
+            matches = h.search_history("松林")["matches"]
+            self.assertEqual(len(matches), 5)
+            self.assertTrue(all("松林验收" in x["text"] for x in matches))
+            self.assertFalse(h.search_history("后续变更")["matches"])
+            self.assertEqual(len(h.sessions), 5)
+            with self.assertRaises(ValueError):
+                h.read_history(6)
+
+    def test_recover_after_one_fork_with_other_sessions_in_context(self):
+        from mypeople.runtime import run
+
+        def sessions(home):
+            for i, text in enumerate(("立项计划", "周一开始回归", "周二发现问题")):
+                yield Session(
+                    str(i),
+                    "rev",
+                    "",
+                    str(self.allowed),
+                    i + 1,
+                    lambda text=text: iter(
+                        [("user", 1, "导出情况"), ("assistant", 2, text)]
+                    ),
+                )
+
+        def generate(engine, folder, prompt, timeout, *, snapshot=False):
+            if snapshot:
+                self.assertIn("周一开始回归", prompt)
+                self.assertIn("周二发现问题", prompt)
+                self.assertIn("立项计划", prompt)
+                self.assertNotIn(str(self.allowed), prompt)
+                return "周一开始，次日有问题"
+            h = History(folder, json.loads((folder / "scope.json").read_text()))
+            hits = h.search_history("导出")["matches"]
+            self.assertEqual(len(hits), 3)
+            with patch("mypeople.history_agent.snapshot_answer", return_value="已核实"):
+                h.fork_history(hits[0]["session"])
+            raise ValueError("cli_exit")
+
+        scope = {"sources": ["claude"], "projects": [str(self.allowed)]}
+        with (
+            patch.dict(SOURCES, {"claude": sessions}),
+            patch("mypeople.runtime.execute", generate),
+        ):
+            result, snippets, audit = run(
+                self.policy["engine"], scope, {"round": 1, "question": "导出进展"}
+            )
+        self.assertEqual(result.text, "周一开始，次日有问题")
+        self.assertIn("周二发现问题", snippets)
+        self.assertEqual(audit["candidate_count"], 3)
+        self.assertTrue(audit["recovered"])
+        self.assertNotIn("selected", scope)
 
     def test_recheck_before_snapshot(self):
         self.policy["sources"] = ["claude"]

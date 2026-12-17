@@ -28,15 +28,13 @@ IMAGE_BYTES = 2 * 1024 * 1024
 IMAGE_FRAME = 4 * ((IMAGE_BYTES + 2) // 3) + 16384
 
 
-def advance(last, prior, recipient, kind, age):
+def advance(last, prior, recipient, kind, age, owner_initiated=False):
     if last["id"] != prior or last["recipient"] != recipient:
         return None
     turn = last["round_no"]
     if kind == "followup":
-        if (
-            last["kind"] not in ("clarify", "answer")
-            or turn >= MAX_ROUNDS
-            or age >= WINDOW
+        if last["kind"] not in ("clarify", "answer") or (
+            not owner_initiated and (turn >= MAX_ROUNDS or age >= WINDOW)
         ):
             return None
         return turn + 1
@@ -754,6 +752,7 @@ def send_message(db, me, data, thread, scope, image_peers):
         "channel",
         "kind",
         "prior",
+        "owner_initiated",
         "image",
     }:
         return error(400)
@@ -774,6 +773,9 @@ def send_message(db, me, data, thread, scope, image_peers):
         image_hash = hashlib.sha256(picture).hexdigest()
     kind = data.get("kind")
     prior = data.get("prior")
+    owner_initiated = data.get("owner_initiated", False)
+    if type(owner_initiated) is not bool or (owner_initiated and kind != "followup"):
+        return error(400)
     if kind not in (None, "ask", "clarify", "answer", "followup"):
         return error(400)
     if kind in (None, "ask"):
@@ -862,11 +864,12 @@ def send_message(db, me, data, thread, scope, image_peers):
             return error(409)
     if prior is not None:
         age = int(time.time()) - last["created"]
-        turn_no = advance(last, prior, me, kind, age)
+        turn_no = advance(last, prior, me, kind, age, owner_initiated)
         if turn_no is None:
             return error(409)
         if (
             kind == "followup"
+            and not owner_initiated
             and db.execute(
                 """select 1 from messages left join images on images.mid=messages.id
                 where thread=? and sender=? and trim(body)=trim(?) and images.digest is ?""",

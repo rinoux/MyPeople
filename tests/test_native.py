@@ -171,6 +171,33 @@ class NativeTests(unittest.TestCase):
                 agy_answer(["agy"], self.home, self.key, "hello")
             run.assert_not_called()
 
+    def test_orca_cursor_finds_authorized_hit_on_second_page(self):
+        from mypeople.native import orca_matches
+
+        path = self.home / "orca.db"
+        with sqlite3.connect(path) as db:
+            db.execute("create table agent_session_records(session_id,record_json)")
+        db.close()
+        lib = self.history("orca", "codex").lib
+        pages = [
+            {"hits": [], "nextCursor": "page-two"},
+            {
+                "hits": [
+                    {"agent": "orca", "sessionId": "match", "cwd": str(self.allowed)}
+                ]
+            },
+        ]
+        with (
+            patch("mypeople.native.orca_db", return_value=path),
+            patch("mypeople.native.launcher", return_value=["orca"]),
+            patch(
+                "subprocess.check_output",
+                side_effect=[json.dumps({"result": x}) for x in pages],
+            ) as search,
+        ):
+            self.assertEqual(orca_matches(lib, "主题"), {"orca": {"match"}})
+            self.assertEqual(search.call_args.args[0][-2:], ["--cursor", "page-two"])
+
     def test_orca_binding_and_hidden_source(self):
         record = {
             "provider": "codex",

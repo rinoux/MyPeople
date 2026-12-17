@@ -9,6 +9,7 @@ from compression import zstd
 from pathlib import Path
 from uuid import UUID
 
+from . import NO_WINDOW
 from .engines import launcher
 from .index import identity
 from .proxy import agent_env
@@ -68,16 +69,32 @@ def orca_matches(lib, term):
     ]
     for root in lib.projects:
         cmd.extend(["--path", str(root)])
-    data = json.loads(
-        subprocess.check_output(
-            cmd, env=agent_env(), timeout=5, stderr=subprocess.DEVNULL
-        )
-    )
     hits = set()
-    for row in data["result"]["hits"]:
-        if lib.allows_workspace(row["cwd"]):
-            kind = row["agent"]
-            hits.add((PROVIDERS.get(kind, kind), row["sessionId"]))
+    cursors = set()
+    cursor = None
+    while True:
+        try:
+            page = json.loads(
+                subprocess.check_output(
+                    cmd + (["--cursor", cursor] if cursor else []),
+                    env=agent_env(),
+                    timeout=5,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=NO_WINDOW,
+                )
+            )["result"]
+        except ERRORS:
+            if hits:
+                break
+            raise
+        for row in page["hits"]:
+            if lib.allows_workspace(row["cwd"]):
+                kind = row["agent"]
+                hits.add((PROVIDERS.get(kind, kind), row["sessionId"]))
+        cursor = page.get("nextCursor")
+        if not cursor or cursor in cursors:
+            break
+        cursors.add(cursor)
     grouped = {}
     for kind, key in hits:
         if kind in lib.sources:
@@ -101,7 +118,7 @@ def provider_ids(lib, source, term):
             if path.is_file():
                 with readonly(path) as db:
                     for (sid,) in db.execute(
-                        "select distinct conversation_id from conversations_fts where conversations_fts match ? and not archived limit 64",
+                        "select distinct conversation_id from conversations_fts where conversations_fts match ? and not archived",
                         (fts,),
                     ):
                         yield sid
@@ -110,7 +127,7 @@ def provider_ids(lib, source, term):
         if path.is_file():
             with readonly(path) as db:
                 for (sid,) in db.execute(
-                    "select id from sessions where deleted_at is null and instr(lower(coalesce(custom_title,title)),lower(?))>0 limit 64",
+                    "select id from sessions where deleted_at is null and instr(lower(coalesce(custom_title,title)),lower(?))>0",
                     (term,),
                 ):
                     yield sid
@@ -123,7 +140,7 @@ def provider_ids(lib, source, term):
                 if db.execute("pragma application_id").fetchone()[0] != 0x44534851:
                     return
                 for (sid,) in db.execute(
-                    "select distinct session_id from persisted_docs where persisted_docs match ? and type in ('user/message','assistant/message') limit 64",
+                    "select distinct session_id from persisted_docs where persisted_docs match ? and type in ('user/message','assistant/message')",
                     (fts,),
                 ):
                     yield sid
@@ -173,11 +190,10 @@ def matches(lib, kind, term, orca=None):
                         "title": s.title,
                         "excerpt": body[max(0, pos - 90) : pos + 230],
                         "provider": route,
+                        "updated": s.updated,
                     }
             if best:
                 hits.append(best)
-            if len(hits) >= 7:
-                break
         return hits
     except ERRORS:
         return []

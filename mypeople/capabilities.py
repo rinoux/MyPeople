@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import NO_WINDOW
 from .engines import launcher
 from .proxy import agent_env
 from .sources import SOURCES
@@ -66,6 +67,7 @@ def acp_probe(source):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
             ) as proc:
                 try:
                     out, _ = proc.communicate(

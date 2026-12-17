@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 
+from . import NO_WINDOW
 from .dialogue import remaining
 from .engines import DISABLED, codex_restrictions
 from .proxy import proxy_env
@@ -35,6 +36,7 @@ class Codex:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
         )
         self.messages = queue.Queue()
         self.serial = 0
@@ -107,9 +109,23 @@ class Codex:
         self.proc.stdout.close()
 
     def search(self, query):
-        return self.ask("thread/search", searchTerm=query, limit=24, archived=False)[
-            "data"
-        ]
+        rows = []
+        cursors = set()
+        cursor = None
+        while True:
+            try:
+                page = self.ask(
+                    "thread/search", searchTerm=query, cursor=cursor, archived=False
+                )
+            except ValueError, OSError, EOFError, queue.Empty:
+                if rows:
+                    return rows
+                raise
+            rows.extend(page["data"])
+            cursor = page.get("nextCursor")
+            if not cursor or cursor in cursors:
+                return rows
+            cursors.add(cursor)
 
     def check(self, parent, allows):
         source = self.ask("thread/read", threadId=parent, includeTurns=False)["thread"]

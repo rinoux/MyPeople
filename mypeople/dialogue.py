@@ -11,13 +11,12 @@ MAX_ROUNDS = 3
 WINDOW = 15 * 60
 REPLY_WAIT_SECONDS = 30 * 60
 INVESTIGATION_SECONDS = REPLY_WAIT_SECONDS - 40
-STEP_SECONDS = 5 * 60
 
 # Monotonic clocks are shared by processes on this device, never across the Hub.
 DEADLINE = ContextVar("round_deadline", default=None)
 
 
-def remaining(limit=STEP_SECONDS):
+def remaining(limit=INVESTIGATION_SECONDS):
     end = DEADLINE.get()
     if end is None:
         return limit
@@ -57,6 +56,7 @@ FAILURES = {
     "investigation": "接收端调查失败，未提供更具体的原因",
 }
 MAX_QUESTION = 300
+MAX_BODY = 1500
 
 
 def fingerprint(policy):

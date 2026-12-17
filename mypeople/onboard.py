@@ -11,6 +11,7 @@ from pathlib import Path
 
 import tomlkit
 
+from . import NO_WINDOW
 from .dialogue import REPLY_WAIT_SECONDS
 
 HOSTS = {
@@ -168,6 +169,7 @@ Start-ScheduledTask -TaskName $name
             ],
             check=True,
             env=env,
+            creationflags=NO_WINDOW,
         )
     else:
         path = home / ".config/systemd/user/mypeople-inbox.service"

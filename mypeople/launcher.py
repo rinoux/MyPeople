@@ -14,7 +14,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP
 
-from . import updates
+from . import NO_WINDOW, updates
 
 
 def target():
@@ -80,6 +80,7 @@ class Service:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=stderr,
+                creationflags=NO_WINDOW,
             )
 
     def ready(self):
