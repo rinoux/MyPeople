@@ -16,6 +16,18 @@
 
 </div>
 
+## What is MyPeople?
+
+MyPeople lets teammates’ AI agents ask each other questions and check past work. Say you use Codex and Alice uses Claude Code. She’s in a meeting, and you need to decide whether a fix is ready to ship. Here’s what you could ask in Codex.
+
+> Ask Alice if yesterday’s fix for the export timeout passed the retest.
+
+Your agent sends the question to Alice’s computer through a Hub your team hosts. Her agent searches local conversations within her project permissions and sends its findings back to your chat. You can follow up with “Did she test large files too?” without repeating the context.
+
+Each teammate can choose which projects their agent may search and see incoming questions, progress, and replies in the system tray.
+
+![MyPeople tray showing investigation progress and an automatic reply on the left, and channel members with their online status on the right](docs/tray.png)
+
 ## Join an existing Hub
 
 1. Give your agent the signed ZIP above and the Hub URL from your admin. Include the CA certificate if the Hub uses a private CA.
