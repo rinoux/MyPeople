@@ -26,6 +26,13 @@ def remaining(limit=INVESTIGATION_SECONDS):
     return min(limit, left)
 
 
+LOCAL_PHASES = {
+    "tool_error": "本次查询失败",
+    "already_read": "本页已读，没有新内容",
+    "no_matches": "本次查询未找到匹配记录",
+    "network_retry": "网络连接异常，正在重试",
+    "network_resumed": "网络已恢复，继续调查",
+}
 PHASES = {
     "image": "正在分析附图",
     "search": "正在搜索会话",

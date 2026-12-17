@@ -17,6 +17,7 @@ from .dialogue import (
     FAILURES,
     INSUFFICIENT,
     INVESTIGATION_SECONDS,
+    LOCAL_PHASES,
     MAX_ROUNDS,
     Result,
     direct_channel,
@@ -205,7 +206,7 @@ def process(client, db, config):
                             log("progress_unavailable", detail)
 
                 def progress(detail):
-                    if detail in ("network_retry", "network_resumed"):
+                    if detail in LOCAL_PHASES:
                         log("processing", detail)
                         activity("processing", detail)
                         return

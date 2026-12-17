@@ -80,6 +80,8 @@ class Tray(unittest.TestCase):
             args[-1]("verify:3")
             args[-1]("network_retry")
             args[-1]("network_resumed")
+            args[-1]("tool_error")
+            args[-1]("no_matches")
             return Result("answer", "核对完成")
 
         with (
@@ -105,6 +107,10 @@ class Tray(unittest.TestCase):
         )
         self.assertIn("网络连接异常，正在重试", [e[1] for e in turn["events"]])
         self.assertNotIn("network_retry", str(client.call.call_args_list))
+        for detail in ("tool_error", "no_matches"):
+            self.assertNotIn(detail, str(client.call.call_args_list))
+        self.assertIn("本次查询失败", [e[1] for e in turn["events"]])
+        self.assertIn("本次查询未找到匹配记录", [e[1] for e in turn["events"]])
         self.assertNotIn("verify:3", str(client.call.call_args_list))
 
     def test_manual_retry_old_failure_once(self):

@@ -60,6 +60,7 @@ async def investigate(engine, folder, prompt, timeout, py, args):
                 if t.name in TOOLS
             }
             history = []
+            stalled = set()
             feedback = ""
             while True:
                 request = (
@@ -108,20 +109,43 @@ async def investigate(engine, folder, prompt, timeout, py, args):
                     feedback = "上一步输出格式有误，请输出单个合法 JSON 对象。"
                     continue
                 result = await session.call_tool(name, action["args"])
-                if result.isError:
-                    feedback = (
-                        f"{name} 调用失败，未获得新证据。请检查参数或换用其他获准工具。"
-                    )
-                    continue
                 step = {
                     "action": action,
                     "result": result.structuredContent
                     or [c.text for c in result.content],
                 }
-                if history and step == history[-1]:
+                rows = step["result"]
+                if isinstance(rows, dict):
+                    rows = rows.get("result")
+                key = json.dumps([name, action["args"]], sort_keys=True)
+                if result.isError:
+                    feedback = (
+                        f"{name} 调用失败，未获得新证据。请检查参数或换用其他获准工具。"
+                    )
+                elif (
+                    name == "read_history"
+                    and isinstance(rows, list)
+                    and (
+                        not rows
+                        or (isinstance(rows[0], dict) and rows[0].get("already_read"))
+                    )
+                ):
+                    if rows:
+                        key = ("read", rows[0]["session"], tuple(rows[0]["seen_seq"]))
+                    feedback = (
+                        f"上次追读没有新证据：{json.dumps(step, ensure_ascii=False)}"
+                    )
+                elif step in history:
                     feedback = "相同调用未带来新证据，请换词、翻页或阅读相关候选。"
+                else:
+                    feedback = ""
+                if feedback:
+                    # A cycle without new evidence goes to the tool-free answer path.
+                    if history and key in stalled:
+                        raise ValueError("history_tool")
+                    stalled.add(key)
                     continue
-                feedback = ""
+                stalled.clear()
                 history.append(step)
     except ExceptionGroup as exc:
         cause = exc

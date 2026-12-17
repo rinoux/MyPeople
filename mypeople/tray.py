@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 
 from . import NO_WINDOW
-from .dialogue import FAILURES, PHASES, is_direct
+from .dialogue import FAILURES, LOCAL_PHASES, PHASES, is_direct
 from .onboard import write
 from .retention import prune
 
@@ -18,8 +18,7 @@ MODES = ("全部通知", "仅异常", "静默")
 LABELS = {
     "received": "等待接单",
     "accepted": "已接单",
-    "network_retry": "网络连接异常，正在重试",
-    "network_resumed": "网络已恢复，继续调查",
+    **LOCAL_PHASES,
     "retry": "连接中断，等待重试",
     "answered": "已答复",
     "clarify": "已请求补充",

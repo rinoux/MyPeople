@@ -59,13 +59,23 @@ def measured(method):
                 count = len(getattr(self, "sessions", ())) if phase == "verify" else 0
                 print(f"verify:{count}" if count else phase, file=stream)
         start = time.perf_counter()
+        result = None
         try:
-            return method(self, *args, **kwargs)
+            result = method(self, *args, **kwargs)
+            return result
         finally:
             end = time.perf_counter()
             if phase and self.lib is not None:
+                if result is None or (phase == "verify" and result.get("unavailable")):
+                    outcome = "tool_error"
+                elif phase == "read" and result and result[0].get("already_read"):
+                    outcome = "already_read"
+                elif not result or (phase == "search" and not result.get("matches")):
+                    outcome = "no_matches"
+                else:
+                    outcome = "review"
                 with (self.folder / "phases").open("a") as stream:
-                    print("review", file=stream)
+                    print(outcome, file=stream)
             with (self.folder / "timings").open("a", encoding="utf8") as f:
                 print(json.dumps([method.__name__, start, end]), file=f)
 
@@ -89,6 +99,7 @@ class History:
         self.terms = {}
         self.parents = {}
         self.handles = {}
+        self.read_rows = {}
         self.pages = {}
         self.live_used = False
         if not policy.get("probe"):
@@ -196,12 +207,21 @@ class History:
             )
             return [snippet(row) for row in rows]
 
+    def resolve_session(self, session):
+        # Paging changes the visible candidates, not the handles issued in this task.
+        for sid, handle in self.handles.items():
+            if handle == session:
+                return sid
+        raise ValueError(
+            "编号未在本轮返回，请核对搜索结果中的 session，不要重复无效调用"
+        )
+
     @measured
     def fork_history(self, session: int) -> dict:
-        """在隔离分支里核验当前候选。优先原生 fork，否则使用脱敏快照。"""
-        if not self.engine or session not in self.sessions.values():
+        """在隔离分支里核验本轮任一已返回的候选。优先原生 fork，否则使用脱敏快照。"""
+        if not self.engine:
             raise ValueError("请使用当前搜索结果的候选编号")
-        sid = next(k for k, v in self.sessions.items() if v == session)
+        sid = self.resolve_session(session)
         result = {
             "session": session,
             "source": sid.split("-", 1)[0],
@@ -284,7 +304,7 @@ class History:
                         raise ValueError("invalid lookup")
                     extra = [
                         r
-                        for r in self.read_history(session, term=term)
+                        for r in self.read_page(session, term, 0, 0)[0]
                         if r["text"] not in seen
                     ]
                     if not extra:
@@ -314,7 +334,7 @@ class History:
         offset: int = 0,
         refresh: bool = False,
     ) -> dict:
-        """在获准来源检索。alternatives 传同义词，空查询列近期会话。需要最新进展时 refresh=true。用 next_offset 翻页。每页最多5个候选，新结果替换当前页，同一会话编号不变。片段仅作证据。"""
+        """在获准来源检索。alternatives 传同义词，空查询列近期会话。需要最新进展时 refresh=true。用 next_offset 翻页。每页最多5个候选，翻页或换词后，本轮已返回的编号仍可追读和核验。片段仅作证据。"""
         if self.lib is None:
             challenge = str(secrets.randbelow(900000) + 100000)
             if self.probe_engine:
@@ -493,26 +513,41 @@ class History:
     def read_history(
         self, session: int, term: str = "", seq: int = 0, before: int = 0
     ) -> list[dict]:
-        """追读已找到的候选。每页倒序最多7条完整脱敏消息；before 传上页最小 seq 继续向前读，term 精确查词，seq 定位前后文。"""
-        if (
-            not self.lib
-            or session not in self.sessions.values()
-            or not 0 <= before < 2**63
-            or not 0 <= seq < 2**31
+        """追读已找到的候选。每页倒序最多7条完整脱敏消息；before 传上页最小 seq 继续向前读，term 精确查词，seq 定位前后文。already_read 表示本页已读，确需更早记录时把 next_before 传给 before。"""
+        page, more = self.read_page(session, term, seq, before)
+        if page and all(
+            self.read_rows.get((session, row["seq"])) == row for row in page
         ):
+            hint = {
+                "session": session,
+                "already_read": True,
+                "seen_seq": [row["seq"] for row in page],
+                "hint": "本页全部已读。请用已有证据回答，仍缺少事实时明确说明，勿重复查询。",
+            }
+            if more:
+                hint["next_before"] = page[-1]["seq"]
+            return [hint]
+        for row in page:
+            self.read_rows[session, row["seq"]] = row
+        return self.track("read", page)
+
+    def read_page(self, session, term, seq, before):
+        if not self.lib or not 0 <= before < 2**63 or not 0 <= seq < 2**31:
             raise ValueError("无效候选或定位参数")
-        sid = next(k for k, v in self.sessions.items() if v == session)
+        sid = self.resolve_session(session)
         self.ensure_local(sid)
         with closing(connect(self.lib.path)) as db:
             self.lib.session(db, sid)
             rows = db.execute(
                 """select seq,role,at,body from messages where sid=? and role in ('user','assistant')
             and (?='' or instr(lower(body),lower(?))>0) and (?=0 or seq between ? and ?)
-            and (?=0 or seq<?) order by seq desc limit 7""",
+            and (?=0 or seq<?) order by seq desc limit 8""",
                 (sid, term, term, seq, seq - 3, seq + 3, before, before),
             )
-            items = [snippet(row, full=True) for row in rows]
-        return self.track("read", [{"session": session, **item} for item in items])
+            items = rows.fetchall()
+        return [
+            {"session": session, **snippet(row, full=True)} for row in items[:7]
+        ], len(items) > 7
 
 
 if __name__ == "__main__":

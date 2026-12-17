@@ -164,8 +164,14 @@ class IsolatedHistoryTest(unittest.TestCase):
             later = h.search_history("后续变更")["matches"]
             self.assertEqual(len(later), 1)
             self.assertIn("后续变更", h.read_history(later[0]["session"])[0]["text"])
+            old = matches[0]["session"]
+            self.assertIn("松林验收", str(h.read_history(old)))
+            with patch("mypeople.history_agent.snapshot_answer", return_value="结论"):
+                self.assertEqual(h.fork_history(old)["answer"], "结论")
             with self.assertRaises(ValueError):
-                h.read_history(matches[0]["session"])
+                h.read_history(999)
+            with self.assertRaises(ValueError):
+                History(self.home, self.policy).read_history(old)
             self.assertEqual(
                 h.search_history("松林")["matches"][0]["session"], matches[0]["session"]
             )
@@ -249,7 +255,14 @@ class IsolatedHistoryTest(unittest.TestCase):
             first = h.read_history(session)
             self.assertIn("结束标记", first[0]["text"])
             self.assertNotIn("192.168", first[0]["text"])
-            second = h.read_history(session, before=first[-1]["seq"])
+            duplicate = h.read_history(session)[0]
+            self.assertTrue(duplicate["already_read"])
+            self.assertNotIn("text", duplicate)
+            self.assertEqual(duplicate["next_before"], first[-1]["seq"])
+            self.assertEqual(
+                (self.home / "phases").read_text().splitlines()[-1], "already_read"
+            )
+            second = h.read_history(session, before=duplicate["next_before"])
             self.assertEqual([r["seq"] for r in first + second], list(range(16, 2, -1)))
             messages.append(("assistant", 17, "新增回归"))
             self.assertTrue(h.search_history("新增回归", refresh=True)["matches"])

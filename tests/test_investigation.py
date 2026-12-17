@@ -60,19 +60,40 @@ class InvestigationTest(unittest.TestCase):
 
             @measured
             def search_history(self):
-                pass
+                return {"matches": [{"session": 1}]}
 
             @measured
             def fork_history(self):
-                pass
+                return {"unavailable": True}
+
+            @measured
+            def read_history(self, session):
+                if session != 1:
+                    raise ValueError("invalid session")
+                return []
 
         with relay_phases(self.p, phases.append):
             task = Task()
             task.search_history()
             task.fork_history()
+            task.read_history(1)
+            with self.assertRaises(ValueError):
+                task.read_history(2)
             with (self.p / "phases").open("a") as stream:
                 print("private text", file=stream)
-        self.assertEqual(phases, ["search", "review", "verify", "review"])
+        self.assertEqual(
+            phases,
+            [
+                "search",
+                "review",
+                "verify",
+                "tool_error",
+                "read",
+                "no_matches",
+                "read",
+                "tool_error",
+            ],
+        )
 
     def test_probe_never_opens_real_library(self):
         with patch("mypeople.history_agent.Library") as lib:

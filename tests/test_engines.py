@@ -434,7 +434,7 @@ time.sleep(30)
         for last in (actions[0], '{"tool":"read_history","args":{}}'):
             with patch(
                 "mypeople.runtime.execute",
-                side_effect=[*actions, last, last, '{"answer":"已有证据"}'],
+                side_effect=[*actions, last, '{"answer":"已有证据"}'],
             ) as model:
                 answer = asyncio.run(
                     investigate(
@@ -505,6 +505,42 @@ print(json.dumps({"event":"result","result":{"response":action,"status":"SUCCESS
         self.assertEqual(stats["candidate_count"], 3)
         self.assertEqual(len(stats["branches"]), 1)
         self.assertFalse(stats["recovered"])
+
+    @unittest.skipIf(os.name == "nt", "isolated HOME fixture")
+    def test_repeated_read_uses_existing_evidence_for_final_answer(self):
+        source = self.root / ".claude/projects/test"
+        source.mkdir(parents=True)
+        (source / "test.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "cwd": str(self.root),
+                    "message": {"role": "user", "content": "青竹任务周一开测"},
+                }
+            )
+            + "\n"
+        )
+        search = '{"tool":"search_history","args":{"query":"青竹"}}'
+        for session in (1, 999):
+            read = json.dumps({"tool": "read_history", "args": {"session": session}})
+            with (
+                patch.dict(os.environ, HOME=str(self.root)),
+                patch(
+                    "mypeople.runtime.generate",
+                    side_effect=[search, read, read, read, "周一开测"]
+                    if session == 1
+                    else [search, read, read, "周一开测"],
+                ) as model,
+            ):
+                result, _, stats = run(
+                    {"kind": "agy", "exe": "agy"},
+                    {"sources": ["claude"], "projects": [str(self.root)]},
+                    "青竹进度？",
+                )
+            self.assertEqual(result.text, "周一开测")
+            self.assertTrue(stats["recovered"])
+            self.assertIn("青竹任务周一开测", model.call_args.args[2])
+            self.assertNotIn('"steps":', model.call_args.args[2])
 
     def test_real_mcp_search_and_snapshot_for_broker(self):
         cli = self.root / "agy"
