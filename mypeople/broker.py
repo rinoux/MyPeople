@@ -136,7 +136,7 @@ async def investigate(engine, folder, prompt, timeout, py, args):
                         f"上次追读没有新证据：{json.dumps(step, ensure_ascii=False)}"
                     )
                 elif step in history:
-                    feedback = "相同调用未带来新证据，请换词、翻页或阅读相关候选。"
+                    feedback = "相同调用没有新增证据。没有具体新线索时请直接回答并说明未核实部分。"
                 else:
                     feedback = ""
                 if feedback:

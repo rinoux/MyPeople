@@ -9,7 +9,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -19,12 +21,12 @@ from mcp.server.fastmcp import FastMCP
 from . import native as providers
 from .codex_fork import Codex
 from .dialogue import DEADLINE, MAX_CANDIDATES
-from .index import SOURCES, connect, identity, redact, sync
+from .index import SOURCES, connect, identity, ingest, redact, sync
 from .live_fork import ask_owner
 from .native_fork import follow, seeded_answer
 from .query import Library
 from .reply_policy import codex_path
-from .runtime import NETWORK_PROGRESS, AgentRuntime, snapshot_answer
+from .runtime import NETWORK_PROGRESS, RETRY_STATS, AgentRuntime, snapshot_answer
 
 SENSITIVE = re.compile(
     r"(?i)https?://\S+|(?:[a-z]:[\\/]|/(?:Users|home|private|var|etc)/)\S+|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}"
@@ -94,12 +96,16 @@ class History:
         self.live = policy.get("live", False)
         self.native = None
         self.native_disabled = False
+        self.native_cache = {}
+        self.term_ids = {}
         self.refreshed = set()
+        self.native_candidates = {}
         self.anchors = {}
         self.terms = {}
         self.parents = {}
         self.handles = {}
         self.read_rows = {}
+        self.snapshot_rows = {}
         self.pages = {}
         self.live_used = False
         if not policy.get("probe"):
@@ -144,34 +150,48 @@ class History:
             self.native = None
 
     @measured
-    def native_hits(self, query):
-        if (
-            not self.engine
-            or self.native_disabled
-            or "codex" not in self.lib.sources
-            or not query.strip()
-        ):
-            return None
+    def native_hits(self, terms, stats):
+        hits = {}
+        missing = []
+        for term in terms:
+            if term in self.native_cache:
+                stats[term]["cached"] = True
+                hits[term] = [
+                    row
+                    for row in self.native_cache[term]
+                    if self.lib.allows_workspace(row["thread"]["cwd"])
+                ]
+            elif term:
+                missing.append(term)
+        if not missing or not self.engine or self.native_disabled:
+            return hits
         try:
             if not self.native:
                 engine = self.engine
                 if engine["kind"] != "codex":
                     exe = codex_path()
                     if not exe or not (self.lib.home / ".codex").is_dir():
-                        return None
+                        return hits
                     engine = {"exe": str(exe)}
                 self.native = Codex(engine, self.folder)
-            rows = self.native.search(query)
-            return [
-                row
-                for row in rows
-                if not row["thread"]["ephemeral"]
-                and self.lib.allows_workspace(row["thread"]["cwd"])
-            ]
+            rows, complete = self.native.search_many(missing, stats)
+            for term, matches in rows.items():
+                hits[term] = [
+                    row
+                    for row in matches
+                    if not row["thread"]["ephemeral"]
+                    and self.lib.allows_workspace(row["thread"]["cwd"])
+                ]
+                if term in complete:
+                    self.native_cache[term] = hits[term]
+                else:
+                    stats[term]["partial"] = True
         except ValueError, OSError, EOFError, KeyError, TypeError, queue.Empty:
+            for term in missing:
+                stats[term]["partial"] = True
             self.close()
             self.native_disabled = True
-            return None
+        return hits
 
     def remember(self, sid, parent):
         with (self.folder / "selected").open("a", encoding="utf8") as f:
@@ -181,10 +201,45 @@ class History:
         kind = sid.split("-", 1)[0]
         if kind not in self.lib.sources:
             raise ValueError("scope")
-        if kind not in self.refreshed:
+        if sid in self.native_candidates:
+            self.sync_candidate(sid, kind, self.native_candidates[sid])
+        elif kind not in self.refreshed:
             with closing(connect(self.lib.path)) as db:
                 sync(db, self.lib.home, [kind], self.lib.allows_workspace)
             self.refreshed.add(kind)
+
+    def sync_candidate(self, sid, kind, candidate):
+        # A partial refresh must never advance the full-source scan timestamp.
+        if kind == "orca":
+            sessions = SOURCES[kind](self.lib.home, ids={candidate})
+        else:
+            sessions = SOURCES[kind](self.lib.home, exact=candidate.key)
+        for session in sessions:
+            if identity(kind, session.key) != sid or not self.lib.allows_workspace(
+                session.workspace
+            ):
+                raise ValueError("scope")
+            if kind != "orca" and session.revision != candidate.revision:
+                raise ValueError("changed session")
+            with closing(connect(self.lib.path)) as db, db:
+                db.execute("begin immediate")
+                old = db.execute(
+                    "select revision from sessions where id=?", (sid,)
+                ).fetchone()
+                if not old or old[0] != session.revision:
+                    ingest(db, kind, sid, session)
+                    if kind != "orca":
+                        current = next(
+                            SOURCES[kind](self.lib.home, exact=session.key), None
+                        )
+                        if (
+                            not current
+                            or current.revision != session.revision
+                            or not self.lib.allows_workspace(current.workspace)
+                        ):
+                            raise ValueError("changed session")
+            return
+        raise ValueError("missing session")
 
     def snapshot(self, sid):
         self.ensure_local(sid)
@@ -334,7 +389,7 @@ class History:
         offset: int = 0,
         refresh: bool = False,
     ) -> dict:
-        """在获准来源检索。alternatives 传同义词，空查询列近期会话。需要最新进展时 refresh=true。用 next_offset 翻页。每页最多5个候选，翻页或换词后，本轮已返回的编号仍可追读和核验。片段仅作证据。"""
+        """在获准来源检索。alternatives 仅传有区分度的别名，空查询列近期会话。new_sessions 和 new_snapshot_messages 表示本轮首次返回的会话数和新增或变更的快照消息数。需要最新进展时 refresh=true。用 next_offset 翻页。每页最多5个候选，翻页或换词后，本轮已返回的编号仍可追读和核验。片段仅作证据。"""
         if self.lib is None:
             challenge = str(secrets.randbelow(900000) + 100000)
             if self.probe_engine:
@@ -360,41 +415,40 @@ class History:
             raise ValueError("invalid offset")
         if source and source not in self.lib.sources:
             raise ValueError("scope")
+        kinds = [source] if source else self.lib.sources
         if refresh:
-            for kind in [source] if source else self.lib.sources:
+            self.lib.session_paths.clear()
+            self.lib.orca_unavailable = False
+            if "codex" in kinds:
+                self.native_cache.clear()
+            for kind in kinds:
                 self.refreshed.discard(kind)
                 self.ensure_local(kind)
-        # Search across sources before assigning task-local handles.
-        rows = []
-        indexed = []
+
+        # Only the Codex worker owns its RPC stream. Keep SQLite refreshes and
+        # candidate ordering on the caller thread, independent of completion order.
+        stats = {
+            term: {
+                "term": self.term_ids.setdefault(term, len(self.term_ids) + 1),
+                "pages": [],
+                "sources": {},
+            }
+            for term in terms
+        }
+        batches = []
         incomplete = set()
         ages = {}
-        for term in terms:
-            native = None
-            orca = {}
-            if term and "orca" in self.lib.sources and source in ("", "orca"):
-                try:
-                    orca = providers.orca_matches(self.lib, term)
-                except providers.ERRORS:
-                    pass
-            if source in ("", "codex"):
-                native = self.native_hits(term)
-                if native is not None:
-                    rows.extend((row, term) for row in native)
-            kinds = [source] if source else self.lib.sources
-            if source == "orca":
-                for provider in orca:
-                    if provider != "orca":
-                        indexed.extend(
-                            providers.matches(self.lib, provider, term, orca)
-                        )
-            for kind in kinds:
-                if kind == "codex" and native:
-                    continue
+
+        self.lib.native_incomplete = incomplete
+        combined = {}
+
+        def lookup(kind, term, orca):
+            start = time.perf_counter()
+            if kind in combined:
+                found = combined[kind][term]
+            else:
                 found = providers.matches(self.lib, kind, term, orca)
-                if found:
-                    indexed.extend(found)
-                    continue
+            if not found or (kind == "codex" and stats[term].get("partial")):
                 result = self.lib.context_search(
                     term,
                     source=kind,
@@ -407,8 +461,84 @@ class History:
                     with (self.folder / "sync").open("a", encoding="utf8") as f:
                         print(json.dumps([kind, result["sync_ms"]]), file=f)
                 ages.update(result.get("indexed_at", {}))
-                indexed.extend(result["matches"])
+                found = found + result["matches"]
                 incomplete.update(result["incomplete_sources"])
+            stats[term]["sources"][kind] = round((time.perf_counter() - start) * 1000)
+            return found
+
+        deferred = []
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            job = (
+                worker.submit(copy_context().run, self.native_hits, terms, stats)
+                if "codex" in kinds
+                else None
+            )
+            queries = {}
+            for term in terms:
+                orca = {}
+                if term and "orca" in kinds:
+                    start = time.perf_counter()
+                    try:
+                        orca = providers.orca_matches(self.lib, term)
+                    except providers.ERRORS:
+                        pass
+                    stats[term]["orca_search"] = round(
+                        (time.perf_counter() - start) * 1000
+                    )
+                queries[term] = orca
+            delegated = (
+                {key for group in queries.values() for key in group if key != "orca"}
+                if source == "orca"
+                else set()
+            )
+            if len(terms) > 1:
+                for kind in dict.fromkeys([*kinds, *sorted(delegated)]):
+                    if kind == "codex":
+                        continue
+                    start = time.perf_counter()
+                    group = (
+                        queries
+                        if kind in kinds
+                        else {t: o for t, o in queries.items() if kind in o}
+                    )
+                    combined[kind] = providers.matches_many(self.lib, kind, group)
+                    stats[terms[0]].setdefault("batch_ms", {})[kind] = round(
+                        (time.perf_counter() - start) * 1000
+                    )
+            for term, orca in queries.items():
+                if source == "orca":
+                    for provider in orca:
+                        if provider != "orca":
+                            batches.append(
+                                combined[provider][term]
+                                if provider in combined
+                                else providers.matches(self.lib, provider, term, orca)
+                            )
+                for kind in kinds:
+                    if kind == "codex":
+                        # Reserve its place for the index fallback on a native miss.
+                        deferred.append((term, orca, len(batches)))
+                        batches.append([])
+                    else:
+                        batches.append(lookup(kind, term, orca))
+            native = job.result() if job else {}
+
+        rows = []
+        for term, orca, slot in deferred:
+            if native.get(term):
+                rows.extend((row, term) for row in native[term])
+            if stats[term].get("partial"):
+                incomplete.add("codex")
+            if not native.get(term) or stats[term].get("partial"):
+                try:
+                    batches[slot] = lookup("codex", term, orca)
+                except providers.ERRORS:
+                    if not native.get(term):
+                        raise
+                    incomplete.add("codex")
+        indexed = [hit for batch in batches for hit in batch]
+        with (self.folder / "search_times").open("a", encoding="utf8") as f:
+            print(json.dumps(list(stats.values())), file=f)
         pool = {}
         parents = {}
         for row, term in rows:
@@ -433,8 +563,11 @@ class History:
                     },
                 ),
             )
+        selected_sessions = {}
         for hit in indexed:
             key = hit["id"]
+            if "_session" in hit:
+                selected_sessions[key] = hit["_session"]
             if key in pool:
                 continue
             self.anchors[key] = hit["seq"]
@@ -465,7 +598,19 @@ class History:
         self.pages[query_key] = ranked[: offset + len(page)]
         if page:
             self.sessions.clear()
+        new_sessions = 0
+        new_messages = 0
         for sid in page:
+            if sid in selected_sessions:
+                self.native_candidates[sid] = selected_sessions[sid]
+            try:
+                rows = self.snapshot(sid)
+            except providers.ERRORS:
+                incomplete.add(pool[sid][1]["source"])
+                if sid in self.native_candidates:
+                    continue
+                rows = []
+            new_sessions += sid not in self.handles
             handle = self.handles.setdefault(sid, len(self.handles) + 1)
             self.sessions[sid] = handle
             if sid in parents:
@@ -473,12 +618,12 @@ class History:
             hit = pool[sid][1]
             hit["session"] = handle
             hits.append(hit)
-            try:
-                rows = self.snapshot(sid)
-                hit["snapshot"] = rows
-            except ValueError, OSError, sqlite3.Error, TypeError:
-                hit["snapshot"] = []
-                incomplete.add(hit["source"])
+            hit["snapshot"] = rows
+            for row in rows:
+                key = (handle, row["seq"])
+                if self.snapshot_rows.get(key) != row:
+                    new_messages += 1
+                    self.snapshot_rows[key] = row
             hit["route"] = "snapshot"
             if (
                 self.engine
@@ -498,6 +643,8 @@ class History:
             "search",
             {
                 "matches": hits,
+                "new_sessions": new_sessions,
+                "new_snapshot_messages": new_messages,
                 "candidate_limit_reached": len(pool) > MAX_CANDIDATES,
                 "next_offset": offset + len(page)
                 if page and offset + len(page) < len(ranked)
@@ -560,6 +707,17 @@ if __name__ == "__main__":
         with (folder / "phases").open("a") as stream:
             print(phase, file=stream)
 
+    def retry_stats(row):
+        with (folder / "retry_times").open("a", encoding="ascii") as stream:
+            print(
+                int(row["network"]),
+                row["failed_ms"],
+                row["wait_ms"],
+                row["call_ms"],
+                file=stream,
+            )
+
+    RETRY_STATS.set(retry_stats)
     NETWORK_PROGRESS.set(network_progress)
     history = History(folder, policy)
     server = FastMCP("history", log_level="WARNING")

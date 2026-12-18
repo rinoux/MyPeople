@@ -5,15 +5,60 @@ from mypeople.codex_fork import Codex
 
 
 class ForkTest(unittest.TestCase):
-    def test_search_collects_later_pages(self):
-        self.c.ask = Mock(
-            side_effect=[
-                {"data": [1], "nextCursor": "next"},
-                {"data": [2], "nextCursor": None},
-            ]
+    def test_search_collects_later_pages_and_routes_out_of_order_replies(self):
+        self.c.serial = 0
+        self.c.send = Mock()
+        self.c.get.side_effect = [
+            {"method": "notification"},
+            {"id": 2, "result": {"data": [2], "nextCursor": "next"}},
+            {"id": 1, "result": {"data": [1]}},
+            {"id": 4, "result": {"data": [4]}},
+            {"id": 3, "result": {"data": [3]}},
+        ]
+        stats = {term: {"pages": []} for term in ("a", "b", "c")}
+        rows, complete = self.c.search_many(list(stats), stats)
+        self.assertEqual(rows, {"a": [1], "b": [2, 3], "c": [4]})
+        self.assertEqual(complete, set(stats))
+        self.assertEqual(len(stats["b"]["pages"]), 2)
+        params = [c.args[0]["params"] for c in self.c.send.call_args_list]
+        self.assertEqual([p["searchTerm"] for p in params], ["a", "b", "b", "c"])
+        self.assertEqual(params[2]["cursor"], "next")
+        self.assertTrue(all(p["limit"] == 100 for p in params))
+
+    def test_disconnect_sending_next_page_keeps_first(self):
+        self.c.request = Mock(side_effect=[1, BrokenPipeError()])
+        self.c.get = Mock(
+            return_value={"id": 1, "result": {"data": [1], "nextCursor": "two"}}
         )
-        self.assertEqual(self.c.search("主题"), [1, 2])
-        self.assertEqual(self.c.ask.call_args.kwargs["cursor"], "next")
+        rows, complete = self.c.search_many(["a"], {"a": {"pages": []}})
+        self.assertEqual(rows, {"a": [1]})
+        self.assertFalse(complete)
+
+    def test_partial_pages_are_not_complete(self):
+        self.c.request = Mock(side_effect=[1, 2, 3, 4])
+        self.c.get.side_effect = [
+            {"id": 1, "result": {"data": [1], "nextCursor": "next"}},
+            {"id": 2, "result": {"data": [2], "nextCursor": "next"}},
+            {"id": 3, "error": {}},
+            {"id": 4, "result": {"data": [3], "nextCursor": "next"}},
+        ]
+        rows, complete = self.c.search_many(
+            ["a", "b"], {"a": {"pages": []}, "b": {"pages": []}}
+        )
+        self.assertEqual(rows, {"a": [1], "b": [2, 3]})
+        self.assertFalse(complete)
+
+    def test_disconnect_keeps_completed_terms_and_partial_pages(self):
+        self.c.request = Mock(side_effect=[1, 2, 3])
+        self.c.get.side_effect = [
+            {"id": 1, "result": {"data": [1]}},
+            {"id": 2, "result": {"data": [2], "nextCursor": "next"}},
+            EOFError,
+        ]
+        stats = {term: {"pages": []} for term in ("a", "b")}
+        rows, complete = self.c.search_many(list(stats), stats)
+        self.assertEqual(rows, {"a": [1], "b": [2]})
+        self.assertEqual(complete, {"a"})
 
     def setUp(self):
         self.c = Codex.__new__(Codex)
@@ -108,13 +153,18 @@ class CandidateTest(unittest.TestCase):
                 "incomplete_sources": [],
             }
             h.native = Mock()
-            h.native.search.return_value = [
+            h.native.search_many.return_value = (
                 {
-                    "thread": {"id": key, "cwd": key, "ephemeral": False},
-                    "snippet": "sample",
-                }
-                for key in ("other", "allowed")
-            ]
+                    "sample": [
+                        {
+                            "thread": {"id": key, "cwd": key, "ephemeral": False},
+                            "snippet": "sample",
+                        }
+                        for key in ("other", "allowed")
+                    ]
+                },
+                {"sample"},
+            )
             h.native.follow.return_value = "conclusion"
             hits = h.search_history("sample")["matches"]
             self.assertEqual(len(hits), 1)

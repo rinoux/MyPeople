@@ -86,12 +86,16 @@ class Codex:
             )
         return msg
 
-    def ask(self, method, **kwargs):
+    def request(self, method, **kwargs):
         self.serial += 1
         self.send({"id": self.serial, "method": method, "params": kwargs})
+        return self.serial
+
+    def ask(self, method, **kwargs):
+        request_id = self.request(method, **kwargs)
         while True:
             x = self.get()
-            if x.get("id") == self.serial and "method" not in x:
+            if x.get("id") == request_id and "method" not in x:
                 if "error" in x:
                     raise ValueError(method)
                 return x["result"]
@@ -108,24 +112,52 @@ class Codex:
             self.proc.wait()
         self.proc.stdout.close()
 
-    def search(self, query):
-        rows = []
-        cursors = set()
-        cursor = None
-        while True:
-            try:
-                page = self.ask(
-                    "thread/search", searchTerm=query, cursor=cursor, archived=False
+    def search_many(self, terms, stats):
+        # Single reader for the stdio stream. Replies may arrive out of order.
+        pending = {}
+        rows = {term: [] for term in terms}
+        complete = set()
+        waiting = iter(terms)
+
+        def submit(term, cursor=None, seen=None):
+            started = time.perf_counter()
+            rid = self.request(
+                "thread/search",
+                searchTerm=term,
+                cursor=cursor,
+                archived=False,
+                limit=100,
+            )
+            pending[rid] = (term, started, seen if seen is not None else set())
+
+        try:
+            for _ in range(min(2, len(terms))):
+                submit(next(waiting))
+            while pending:
+                msg = self.get()
+                if "method" in msg or msg.get("id") not in pending:
+                    continue
+                term, started, seen = pending.pop(msg["id"])
+                stats[term]["pages"].append(
+                    round((time.perf_counter() - started) * 1000)
                 )
-            except ValueError, OSError, EOFError, queue.Empty:
-                if rows:
-                    return rows
+                if "error" not in msg:
+                    page = msg["result"]
+                    rows[term].extend(page["data"])
+                    cursor = page.get("nextCursor")
+                    if not cursor:
+                        complete.add(term)
+                    elif cursor not in seen:
+                        seen.add(cursor)
+                        submit(term, cursor, seen)
+                        continue
+                following = next(waiting, None)
+                if following is not None:
+                    submit(following)
+        except ValueError, OSError, EOFError, queue.Empty, KeyError, TypeError:
+            if not any(rows.values()):
                 raise
-            rows.extend(page["data"])
-            cursor = page.get("nextCursor")
-            if not cursor or cursor in cursors:
-                return rows
-            cursors.add(cursor)
+        return rows, complete
 
     def check(self, parent, allows):
         source = self.ask("thread/read", threadId=parent, includeTurns=False)["thread"]

@@ -190,6 +190,15 @@ small {
   font-size: 14px;
   line-height: 1.48;
 }
+.item[aria-expanded="false"] > p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.state .total {
+  white-space: nowrap;
+}
 .state {
   display: flex;
   align-items: center;

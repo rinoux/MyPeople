@@ -23,7 +23,7 @@ class FollowupTest(unittest.TestCase):
                 cli.return_value.follow.assert_called_once_with(
                     "original", {"round": 2}, h.lib.allows_workspace
                 )
-                cli.return_value.search.assert_not_called()
+                cli.return_value.search_many.assert_not_called()
             return "已确认"
 
         with patch("mypeople.runtime.execute", execute):

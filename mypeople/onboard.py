@@ -109,7 +109,6 @@ def autostart(params):
                 "RunAtLoad": True,
                 "KeepAlive": True,
                 "ThrottleInterval": 15,
-                "ProcessType": "Background",
                 "StandardErrorPath": str(log),
             }
         )

@@ -327,9 +327,10 @@ class EngineTest(unittest.TestCase):
         import time
 
         from mypeople.dialogue import DEADLINE
-        from mypeople.runtime import NETWORK_PROGRESS
+        from mypeople.runtime import NETWORK_PROGRESS, RETRY_STATS
 
         phases = []
+        retries = []
         failed = subprocess.CompletedProcess(
             [],
             1,
@@ -349,6 +350,11 @@ class EngineTest(unittest.TestCase):
         with (
             DEADLINE.set(time.monotonic() + 120),
             NETWORK_PROGRESS.set(phases.append),
+            RETRY_STATS.set(retries.append),
+            patch(
+                "mypeople.runtime.time.perf_counter",
+                side_effect=[0, 3, 3, 5, 5, 8, 8, 12, 12, 17],
+            ),
             patch("mypeople.runtime.time.sleep") as sleep,
             patch(
                 "mypeople.runtime.run_agy", side_effect=[failed, disconnected, success]
@@ -361,6 +367,23 @@ class EngineTest(unittest.TestCase):
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 4])
             self.assertEqual(len({c.kwargs["input"] for c in calls.call_args_list}), 1)
             self.assertEqual(phases, ["network_retry", "network_resumed"])
+            self.assertEqual(
+                retries,
+                [
+                    {
+                        "network": True,
+                        "failed_ms": 3000,
+                        "wait_ms": 2000,
+                        "call_ms": 3000,
+                    },
+                    {
+                        "network": True,
+                        "failed_ms": 3000,
+                        "wait_ms": 4000,
+                        "call_ms": 5000,
+                    },
+                ],
+            )
         with (
             patch(
                 "mypeople.runtime.run_agy",

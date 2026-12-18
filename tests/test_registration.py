@@ -1,4 +1,5 @@
 import json
+import plistlib
 import secrets
 import tempfile
 import unittest
@@ -10,10 +11,34 @@ from unittest.mock import patch
 from starlette.testclient import TestClient
 
 from mypeople.hub import app, connect, issue
+from mypeople.onboard import autostart
 from mypeople.skill import SOURCE, install
 
 
 class RegistrationTest(unittest.TestCase):
+    def test_mac_login_job_removes_background_priority_on_reinstall(self):
+        label = "com.rinoux.mypeople.inbox"
+        path = self.root / "Library/LaunchAgents" / (label + ".plist")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(plistlib.dumps({"Label": label, "ProcessType": "Background"}))
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            patch("mypeople.onboard.sys.platform", "darwin"),
+            patch("mypeople.onboard.os.getuid", return_value=501, create=True),
+            patch("mypeople.onboard.subprocess.run") as run,
+        ):
+            run.return_value.returncode = 0
+            autostart(["mypeople-link"])
+            self.assertEqual(run.call_args.args[0][1], "bootstrap")
+            job = plistlib.loads(path.read_bytes())
+            self.assertNotIn("ProcessType", job)
+            self.assertTrue(job["KeepAlive"])
+            self.assertEqual(job["ProgramArguments"], ["mypeople-link", "--daemon"])
+            run.reset_mock()
+            autostart(["mypeople-link"])
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0][1], "print")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

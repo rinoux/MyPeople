@@ -46,6 +46,8 @@ const duration = (seconds) =>
   [Math.floor(seconds / 60), seconds % 60]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
+const turnSeconds = (t) =>
+  Math.max(0, t.events.at(-1)[0] - (t.started ?? t.events[0][0]));
 const elapsed = () =>
   list
     .querySelectorAll("[data-start]")
@@ -81,7 +83,7 @@ function detail(turns) {
         node(
           "small",
           "ok",
-          "自动答复 · 用时 " + duration(t.events.at(-1)[0] - (t.started ?? t.events[0][0])),
+          turns.length > 1 ? "自动答复 · 用时 " + duration(turnSeconds(t)) : "自动答复",
         ),
         node("div", "", t.reply),
       );
@@ -162,6 +164,10 @@ function duty() {
           (t.state === "failed" ? "未答复 · " : "") + t.events.at(-1)[1],
         ),
       );
+      if (t.done) {
+        const total = turns.reduce((sum, turn) => sum + turnSeconds(turn), 0);
+        status.append(node("span", "push total", "总耗时 " + duration(total)));
+      }
       item.append(
         row,
         node("p", "", (t.image ? "[图片] " : "") + t.question),

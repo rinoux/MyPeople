@@ -8,7 +8,7 @@ import time
 import unicodedata
 from compression import zstd
 
-from .sources import SOURCES, codex_items, decode
+from .sources import SOURCES, agy, claude, codex_items, decode, dsh, workbuddy
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
@@ -203,17 +203,33 @@ def sync(db, home, sources, allows_workspace=None):
         try:
             with db:
                 db.execute("begin immediate")
-                old = dict(
-                    db.execute(
-                        "select id,revision from sessions where source=?", (source,)
+                old = {
+                    sid: (revision, workspace)
+                    for sid, revision, workspace in db.execute(
+                        "select id,revision,workspace from sessions where source=?",
+                        (source,),
                     )
-                )
-                for session in SOURCES[source](home):
+                }
+                reader = SOURCES[source]
+                skipped = set()
+                if reader in (claude, dsh):
+                    sessions = reader(
+                        home,
+                        incomplete=skipped,
+                        previous=lambda key, old=old, source=source: old.get(
+                            identity(source, key), (None, None)
+                        ),
+                    )
+                elif reader in (workbuddy, agy):
+                    sessions = reader(home, incomplete=skipped)
+                else:
+                    sessions = reader(home)
+                for session in sessions:
                     if allows_workspace and not allows_workspace(session.workspace):
                         continue
                     sid = identity(source, session.key)
                     report["seen"] += 1
-                    if old.pop(sid, None) == session.revision:
+                    if old.pop(sid, (None, None))[0] == session.revision:
                         continue
                     db.execute("savepoint one")
                     try:
@@ -225,6 +241,8 @@ def sync(db, home, sources, allows_workspace=None):
                         db.execute("rollback to one")
                         report["errors"][sid] = type(e).__name__
                     db.execute("release one")
+                if skipped:
+                    report["errors"]["metadata"] = "unreadable"
                 for sid in old:
                     remove(db, sid)
                 report["removed"] = len(old)

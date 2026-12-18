@@ -10,6 +10,9 @@ from .index import REF, SOURCES, connect, identity, redact, sync, tokens
 class Library:
     def __init__(self, home, path, sources, allow_resources=False, *, projects=()):
         self.home = home
+        self.session_paths = {}
+        self.orca_unavailable = False
+        self.native_incomplete = set()
         self.projects = tuple(Path(p) for p in projects)
         if self.projects:
             suffix = hashlib.sha256(

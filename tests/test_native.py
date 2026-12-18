@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from compression import zstd
@@ -66,6 +67,184 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(call.call_args.args[1], (self.key, self.allowed))
                 self.assertEqual(snap.called, fails)
 
+    def test_refresh_reuses_unchanged_workspace_and_rechecks_modified_file(self):
+        f = self.home / ".claude/projects/demo" / (self.key + ".jsonl")
+        f.parent.mkdir(parents=True)
+        item = {
+            "type": "user",
+            "cwd": str(self.allowed),
+            "message": {"role": "user", "content": "bamboo"},
+        }
+        f.write_text(json.dumps(item) + "\n")
+        h = self.history("claude")
+        self.assertTrue(h.search_history("bamboo")["matches"])
+        with patch("mypeople.sources.cached_project_dirs", side_effect=AssertionError):
+            self.assertTrue(h.search_history("bamboo", refresh=True)["matches"])
+        f.write_text(json.dumps({**item, "cwd": str(self.home)}) + "\n")
+        self.assertFalse(h.search_history("bamboo", refresh=True)["matches"])
+
+    def test_orca_native_snapshot_opens_only_selected_session(self):
+        from mypeople.native import orca_db
+
+        path = orca_db(self.home)
+        if not path.is_relative_to(self.home):
+            self.skipTest("external app data")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path) as db:
+            db.executescript("""create table journal_items(session_id,sequence,revision,hidden,message_role,epoch,ordinal,payload_json);
+                create table journal_chat_state(session_id,workspace_id);""")
+            for key in ("target", "other"):
+                db.execute(
+                    "insert into journal_chat_state values(?,?)",
+                    (key, "project::" + str(self.allowed)),
+                )
+                db.execute(
+                    "insert into journal_items values(?,1,1,0,'user',0,1,?)",
+                    (
+                        key,
+                        json.dumps(
+                            {"body": {"blocks": [{"type": "text", "text": "bamboo"}]}}
+                        ),
+                    ),
+                )
+        db.close()
+        h = self.history("orca", "codex")
+        with patch("mypeople.native.orca_matches", return_value={"orca": {"target"}}):
+            result = h.search_history("bamboo", alternatives=["boo"])
+        self.assertFalse(result["incomplete"])
+        self.assertTrue(result["matches"][0]["snapshot"])
+        self.assertEqual(h.lib.context_sources()[0]["sessions"], 1)
+        self.assertIsNone(h.lib.context_sources()[0]["synced_at"])
+
+    def test_orca_runtime_failure_skips_other_terms_until_refresh(self):
+        from mypeople.native import orca_matches
+
+        path = self.home / "orca.db"
+        path.touch()
+        h = self.history("orca", "codex")
+        failure = subprocess.CalledProcessError(
+            1, ["orca"], stderr=b'{"error":{"code":"runtime_unavailable"}}'
+        )
+        with (
+            patch("mypeople.native.orca_db", return_value=path),
+            patch("mypeople.native.launcher", side_effect=lambda kind: ["orca"]),
+            patch(
+                "subprocess.check_output",
+                side_effect=[failure, b'{"result":{"hits":[]}}'],
+            ) as run,
+        ):
+            self.assertEqual(orca_matches(h.lib, "one"), {})
+            self.assertEqual(orca_matches(h.lib, "two"), {})
+            self.assertEqual(run.call_count, 1)
+            h.search_history("three", refresh=True)
+            self.assertEqual(run.call_count, 2)
+            self.assertFalse(h.lib.orca_unavailable)
+
+    def workbuddy_fixture(self):
+        folder = self.home / ".workbuddy/projects/demo"
+        folder.mkdir(parents=True)
+        db = sqlite3.connect(self.home / ".workbuddy/workbuddy.db")
+        self.addCleanup(db.close)
+        db.execute("create table sessions(id,title,custom_title,cwd,deleted_at)")
+        for key in ("bad", "good"):
+            db.execute(
+                "insert into sessions values(?,?,null,?,null)",
+                (key, key, str(self.allowed)),
+            )
+            (folder / (key + ".jsonl")).write_text(
+                json.dumps(
+                    {
+                        "type": "message",
+                        "sessionId": key,
+                        "role": "user",
+                        "content": key,
+                    }
+                )
+                + "\n"
+            )
+        db.commit()
+        return self.history("workbuddy"), folder, db
+
+    def test_candidate_revalidated_before_snapshot(self):
+        h, folder, db = self.workbuddy_fixture()
+        original = h.sync_candidate
+
+        def changed(*args):
+            db.execute("update sessions set cwd=?", (str(self.home),))
+            db.commit()
+            f = folder / "good.jsonl"
+            f.write_text(
+                f.read_text().replace('"content": "good"', '"content": "outside"')
+            )
+            return original(*args)
+
+        with patch.object(h, "sync_candidate", side_effect=changed):
+            result = h.search_history("good")
+        self.assertEqual(result["matches"], [])
+        self.assertEqual(result["incomplete"], ["workbuddy"])
+        self.assertFalse(h.handles)
+        self.assertEqual(h.lib.context_sources()[0]["sessions"], 0)
+
+    def test_change_during_ingest_rolls_back(self):
+        from mypeople.index import ingest
+
+        h, _, db = self.workbuddy_fixture()
+
+        def changed(*args):
+            result = ingest(*args)
+            db.execute("update sessions set cwd=?", (str(self.home),))
+            db.commit()
+            return result
+
+        with patch("mypeople.history_agent.ingest", side_effect=changed):
+            result = h.search_history("good")
+        self.assertFalse(result["matches"])
+        self.assertEqual(h.lib.context_sources()[0]["sessions"], 0)
+
+    def test_corrupt_session_does_not_discard_other_term(self):
+        h, folder, _db = self.workbuddy_fixture()
+        f = folder / "bad.jsonl"
+        for data in ("{", f.read_text() + "{"):
+            f.write_text(data)
+            result = h.search_history("good", alternatives=["bad"])
+            self.assertEqual([x["search"] for x in result["matches"]], ["titles"])
+            self.assertEqual(result["incomplete"], ["workbuddy"])
+            self.assertEqual(
+                len(h.lib.context_search("good", freshness="latest")["matches"]), 1
+            )
+
+    def test_partial_codex_page_merges_index_and_warns(self):
+        h = self.history("codex")
+        row = {
+            "thread": {"id": "abc", "ephemeral": False, "cwd": str(self.allowed)},
+            "snippet": "alpha",
+        }
+        extra = {
+            "id": "codex-extra",
+            "title": "alpha",
+            "source": "codex",
+            "seq": 1,
+            "at": 1,
+            "role": "user",
+            "excerpt": "alpha",
+        }
+        with (
+            patch("mypeople.history_agent.Codex") as cli,
+            patch.object(h, "snapshot", return_value=[]),
+            patch.object(
+                h.lib,
+                "context_search",
+                return_value={"matches": [extra], "incomplete_sources": []},
+            ) as fallback,
+        ):
+            cli.return_value.search_many.return_value = ({"alpha": [row]}, set())
+            result = h.search_history("alpha")
+            fallback.assert_called_once()
+            self.assertEqual(result["incomplete"], ["codex"])
+            self.assertCountEqual(
+                [x["search"] for x in result["matches"]], ["thread/search", "index"]
+            )
+
     def test_workbuddy_title_and_scope_recheck(self):
         f = self.home / ".workbuddy/projects/demo" / (self.key + ".jsonl")
         f.parent.mkdir(parents=True)
@@ -88,12 +267,28 @@ class NativeTests(unittest.TestCase):
         )
         db.commit()
         h = self.history("workbuddy")
-        with patch.object(h.lib, "context_search", side_effect=AssertionError):
-            hit = h.search_history("标题")["matches"][0]
+        from mypeople import sources
+
+        with (
+            patch.object(h.lib, "context_search", side_effect=AssertionError),
+            patch("mypeople.sources.records", wraps=sources.records) as records,
+            patch("mypeople.sources.os.walk", wraps=os.walk) as walk,
+        ):
+            result = h.search_history("标题", alternatives=["测试"])
+            json.dumps(result)
+            hit = result["matches"][0]
+            self.assertTrue(hit["snapshot"])
+            self.assertEqual(records.call_count, 1)
+            self.assertEqual(h.lib.context_sources()[0]["synced_at"], None)
+            h.search_history("测试")
+            self.assertEqual(walk.call_count, 1)
         self.assertEqual(hit["search"], "titles")
         db.execute("update sessions set cwd=?", (str(self.home),))
         db.commit()
         db.close()
+        self.assertEqual(matches(h.lib, "workbuddy", "测试"), [])
+        with self.assertRaises(ValueError):
+            h.read_history(hit["session"])
         with patch("mypeople.history_agent.follow") as fork:
             self.assertEqual(h.fork_history(hit["session"])["route"], "unavailable")
             fork.assert_not_called()
@@ -211,13 +406,84 @@ class NativeTests(unittest.TestCase):
             search.assert_not_called()
         self.assertEqual(matches(h.lib, "codex", "test", {"codex": {self.key}}), [])
 
+    def test_native_cache_is_scoped_to_round_and_refresh_bypasses_it(self):
+        from mypeople.runtime import timings
+
+        h = self.history("codex")
+        with patch("mypeople.history_agent.Codex") as cli:
+            search = cli.return_value.search_many
+            search.return_value = ({"private-term": []}, {"private-term"})
+            h.search_history("private-term")
+            h.search_history("private-term", offset=5)
+            search.assert_called_once()
+            h.search_history("private-term", refresh=True)
+            self.history("codex").search_history("private-term")
+            self.assertEqual(search.call_count, 3)
+        stats = timings(self.home, 0, 1)["search_calls"]
+        self.assertTrue(stats[1][0]["cached"])
+        self.assertNotIn("cached", stats[2][0])
+        self.assertNotIn("private-term", json.dumps(stats))
+
+    def test_partial_native_result_is_not_cached(self):
+        h = self.history("codex")
+        with patch("mypeople.history_agent.Codex") as cli:
+            search = cli.return_value.search_many
+            search.return_value = ({"alpha": [], "beta": []}, {"alpha"})
+            h.search_history("alpha", alternatives=["beta"])
+            search.return_value = ({"beta": []}, {"beta"})
+            h.search_history("alpha", alternatives=["beta"])
+            self.assertEqual(search.call_args.args[0], ["beta"])
+
+    def test_native_worker_overlaps_other_sources_with_round_deadline(self):
+        from threading import Event
+
+        from mypeople.dialogue import DEADLINE
+
+        h = self.history("codex")
+        h.lib.sources = ("codex", "agy")
+        ready = Event()
+        other = Event()
+
+        def native(terms, stats):
+            ready.set()
+            self.assertTrue(other.wait(3))
+            self.assertEqual(DEADLINE.get(), 123)
+            return {}
+
+        def provider(lib, kind, term, orca):
+            if kind == "agy":
+                self.assertTrue(ready.wait(3))
+                other.set()
+            return [
+                {
+                    "id": kind,
+                    "title": kind,
+                    "seq": 1,
+                    "role": "user",
+                    "at": 1,
+                    "source": kind,
+                    "excerpt": term,
+                }
+            ]
+
+        with (
+            DEADLINE.set(123),
+            patch.object(h, "native_hits", side_effect=native),
+            patch("mypeople.native.matches", side_effect=provider),
+            patch.object(h, "snapshot", return_value=[]),
+        ):
+            hits = h.search_history("term")["matches"]
+        self.assertEqual([hit["source"] for hit in hits], ["codex", "agy"])
+
     def test_separate_codex_search_and_answer(self):
         h = self.history("codex", "workbuddy")
         with (
             patch.object(
                 h,
                 "native_hits",
-                return_value=[{"thread": {"id": self.key}, "snippet": "test"}],
+                return_value={
+                    "term": [{"thread": {"id": self.key}, "snippet": "test"}]
+                },
             ),
             patch.object(h.lib, "context_search") as index,
         ):
@@ -238,7 +504,9 @@ class NativeTests(unittest.TestCase):
             patch.object(
                 h,
                 "native_hits",
-                return_value=[{"thread": {"id": self.key}, "snippet": "bamboo"}],
+                return_value={
+                    "bamboo": [{"thread": {"id": self.key}, "snippet": "bamboo"}]
+                },
             ),
             patch.dict(SOURCES, {"codex": lambda home: [origin]}),
             patch("mypeople.history_agent.snapshot_answer", return_value="yes") as ask,

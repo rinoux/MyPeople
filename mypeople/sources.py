@@ -144,7 +144,7 @@ def codex(home):
     yield from files(home, ".codex/sessions", "*.jsonl", "codex")
 
 
-def orca(home):
+def orca(home, *, ids=None):
     base = {
         "darwin": home / "Library/Application Support",
         "win32": Path(os.environ.get("APPDATA", home / "AppData/Roaming")),
@@ -156,12 +156,18 @@ def orca(home):
     if not path.is_file():
         return
     with readonly(path) as conn:
+        condition = (
+            "session_id in (select value from json_each(?))" if ids is not None else "1"
+        )
+        args = (json.dumps(list(ids)),) if ids is not None else ()
         workspaces = {}
         if conn.execute(
             "select 1 from sqlite_master where type='table' and name='journal_chat_state'"
         ).fetchone():
             for sid, workspace in conn.execute(
-                "select session_id,workspace_id from journal_chat_state"
+                "select session_id,workspace_id from journal_chat_state where "
+                + condition,
+                args,
             ):
                 prefix, sep, folder = (workspace or "").partition("::")
                 if sep and prefix and Path(folder).is_absolute():
@@ -186,9 +192,12 @@ def orca(home):
             count,
             seq,
             rev,
-        ) in conn.execute("""select session_id,count(*),max(sequence),sum(revision)
+        ) in conn.execute(
+            f"""select session_id,count(*),max(sequence),sum(revision)
                 from journal_items where hidden=0 and message_role in ('user','assistant')
-                group by session_id"""):
+                and {condition} group by session_id""",
+            args,
+        ):
             yield Session(
                 key,
                 f"{count}/{seq}/{rev}/{workspaces.get(key, '')}",
@@ -294,12 +303,12 @@ def project_dirs(path, source):
     return json.dumps(sorted(folders)) if folders else ""
 
 
-def files(home, folder, pattern, source, metadata=None):
-    root = home / folder
-    if not root.is_dir():
-        return
+def transcript_paths(root, pattern, source, ids):
     resolved = root.resolve()
     for foldername, dirs, names in os.walk(root, onerror=raise_error):
+        if source == "agy" and ids is not None and Path(foldername) == root:
+            dirs[:] = [name for name in dirs if name in ids]
+            continue
         if source == "agy" and Path(foldername).parent == root:
             # Current clients put the transcript in one fixed log directory alongside large artifact trees.
             log = Path(foldername) / ".system_generated" / "logs" / pattern
@@ -317,27 +326,78 @@ def files(home, folder, pattern, source, metadata=None):
             names = [pattern]
         for name in names:
             path = Path(foldername) / name
+            if path.match(pattern):
+                yield path
+
+
+def files(
+    home,
+    folder,
+    pattern,
+    source,
+    metadata=None,
+    *,
+    ids=None,
+    cache=None,
+    previous=None,
+    exact=None,
+    incomplete=None,
+):
+    root = home / folder
+    if not root.is_dir():
+        return
+    resolved = root.resolve()
+    paths = transcript_paths(root, pattern, source, ids)
+    if exact is not None:
+        path = home / exact
+        if not path.is_relative_to(root) or not path.match(pattern):
+            return
+        paths = (path,)
+    elif ids is not None and source != "agy":
+        # Cache locations only. Authorization and file identity can change between queries.
+        if root not in cache or not ids.issubset(cache[root]):
+            by_id = {}
+            for order, path in enumerate(paths):
+                key = path.parent.name if source == "dsh" else path.stem
+                by_id.setdefault(key, []).append((order, path))
+            cache[root] = by_id
+        paths = (
+            p
+            for _, p in sorted(item for key in ids for item in cache[root].get(key, ()))
+        )
+    for path in paths:
+        try:
             if (
-                not path.match(pattern)
-                or path.is_symlink()
+                path.is_symlink()
                 or not path.resolve().is_relative_to(resolved)
+                or not path.is_file()
             ):
                 continue
             stat = path.stat()
             key = path.relative_to(home).as_posix()
             title, cwd = "", ""
+            rev = f"{stat.st_dev}/{stat.st_ino}/{stat.st_ctime_ns}/{stat.st_mtime_ns}/{stat.st_size}/"
             if source in ("dsh", "claude"):
-                cwd = cached_project_dirs(
-                    path,
-                    source,
-                    (
-                        stat.st_dev,
-                        stat.st_ino,
-                        stat.st_ctime_ns,
-                        stat.st_mtime_ns,
-                        stat.st_size,
-                    ),
+                fingerprint = (
+                    stat.st_dev,
+                    stat.st_ino,
+                    stat.st_ctime_ns,
+                    stat.st_mtime_ns,
+                    stat.st_size,
                 )
+
+                # The workspace is embedded in these files. Reuse it only when the
+                # file and the stored workspace (which may be redacted) both match.
+                old, workspace = previous(key) if previous else (None, None)
+                if (
+                    old
+                    and old
+                    == rev
+                    + hashlib.sha256(str((title, workspace)).encode()).hexdigest()
+                ):
+                    cwd = workspace
+                else:
+                    cwd = cached_project_dirs(path, source, fingerprint)
             if source == "workbuddy" and metadata is not None:
                 with path.open("rb") as stream:
                     session = (
@@ -351,58 +411,90 @@ def files(home, folder, pattern, source, metadata=None):
             if source == "agy":
                 key_id = path.relative_to(root).parts[0]
                 title, cwd = metadata.get(key_id, ("", ""))
-            rev = f"{stat.st_ino}/{stat.st_mtime_ns}/{stat.st_size}"
             if metadata is not None or source in ("dsh", "claude"):
                 rev += hashlib.sha256(str((title, cwd)).encode()).hexdigest()
-            yield Session(
-                key,
-                rev,
-                title or "",
-                cwd or "",
-                int(stat.st_mtime),
-                lambda f=path: records(f, source),
-                lambda f=path: raw_lines(f),
-            )
+        except OSError, ValueError, TypeError, AttributeError, EOFError, zstd.ZstdError:
+            if incomplete is None:
+                raise
+            incomplete.add(source)
+            continue
+        yield Session(
+            key,
+            rev,
+            title or "",
+            cwd or "",
+            int(stat.st_mtime),
+            lambda f=path: records(f, source),
+            lambda f=path: raw_lines(f),
+        )
 
 
 def raise_error(error):
     raise error
 
 
-def workbuddy(home):
+def workbuddy(home, **selection):
     path = home / ".workbuddy/workbuddy.db"
     if not path.exists():
         return
     with readonly(path) as conn:
-        rows = conn.execute(
-            "select id,coalesce(custom_title,title),cwd from sessions where deleted_at is null"
+        sql = "select id,coalesce(custom_title,title),cwd from sessions where deleted_at is null"
+        exact = selection.get("exact")
+        rows = (
+            conn.execute(sql + " and id=?", (Path(exact).stem,))
+            if exact
+            else conn.execute(sql)
         )
         metadata = {k: (title, cwd) for k, title, cwd in rows}
-    yield from files(home, ".workbuddy/projects", "*.jsonl", "workbuddy", metadata)
+    yield from files(
+        home, ".workbuddy/projects", "*.jsonl", "workbuddy", metadata, **selection
+    )
 
 
-def agy(home):
+def agy(home, **selection):
     for folder in ("antigravity", "antigravity-cli"):
+        exact = selection.get("exact")
+        if exact and not Path(exact).is_relative_to(Path(".gemini") / folder / "brain"):
+            continue
         path = home / ".gemini" / folder / "conversation_summaries.db"
         metadata = {}
         if path.is_file():
             with readonly(path) as db:
-                rows = db.execute(
-                    "select conversation_id,title,workspace_uris from conversation_summaries"
+                sql = "select conversation_id,title,workspace_uris from conversation_summaries"
+                rows = (
+                    db.execute(
+                        sql + " where conversation_id=?", (Path(exact).parts[3],)
+                    )
+                    if exact
+                    else db.execute(sql)
                 )
                 metadata = {k: (title, cwd) for k, title, cwd in rows}
         yield from files(
-            home, f".gemini/{folder}/brain", "transcript.jsonl", "agy", metadata
+            home,
+            f".gemini/{folder}/brain",
+            "transcript.jsonl",
+            "agy",
+            metadata,
+            **selection,
         )
 
 
 type HistorySource = Callable[[Path], Iterable[Session]]
+
+
+def claude(home, **selection):
+    return files(home, ".claude/projects", "*.jsonl", "claude", **selection)
+
+
+def dsh(home, **selection):
+    return files(home, ".dsh/sessions", "*.jsonl.zstd", "dsh", **selection)
+
 
 SOURCES: dict[str, HistorySource] = {
     "codex": codex,
     "agy": agy,
     "orca": orca,
     "workbuddy": workbuddy,
-    "claude": lambda home: files(home, ".claude/projects", "*.jsonl", "claude"),
-    "dsh": lambda home: files(home, ".dsh/sessions", "*.jsonl.zstd", "dsh"),
+    "claude": claude,
+    "dsh": dsh,
 }

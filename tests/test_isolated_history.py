@@ -251,6 +251,11 @@ class IsolatedHistoryTest(unittest.TestCase):
         with patch.dict(SOURCES, {"claude": sessions}):
             page = h.search_history("无命中", alternatives=["红枫", "枫叶", "松林"])
             self.assertTrue(page["project_scoped"])
+            self.assertEqual(page["new_sessions"], 1)
+            self.assertGreater(page["new_snapshot_messages"], 0)
+            repeated = h.search_history("松林")
+            self.assertEqual(repeated["new_sessions"], 0)
+            self.assertEqual(repeated["new_snapshot_messages"], 0)
             session = page["matches"][0]["session"]
             first = h.read_history(session)
             self.assertIn("结束标记", first[0]["text"])
@@ -265,7 +270,10 @@ class IsolatedHistoryTest(unittest.TestCase):
             second = h.read_history(session, before=duplicate["next_before"])
             self.assertEqual([r["seq"] for r in first + second], list(range(16, 2, -1)))
             messages.append(("assistant", 17, "新增回归"))
-            self.assertTrue(h.search_history("新增回归", refresh=True)["matches"])
+            fresh = h.search_history("新增回归", refresh=True)
+            self.assertTrue(fresh["matches"])
+            self.assertEqual(fresh["new_sessions"], 0)
+            self.assertGreater(fresh["new_snapshot_messages"], 0)
 
     def test_snapshot_can_request_multiple_scoped_expansions(self):
         self.policy["sources"] = ["claude"]

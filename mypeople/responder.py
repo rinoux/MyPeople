@@ -29,7 +29,7 @@ from .onboard import write
 from .query import Library
 from .reply_policy import effective
 from .retention import DAY, ThreadGone, prune
-from .runtime import NETWORK_PROGRESS
+from .runtime import NETWORK_PROGRESS, RETRY_STATS
 from .tray import emit
 
 manager = InvestigationManager()
@@ -221,8 +221,13 @@ def process(client, db, config):
 
                 threading.Thread(target=relay, daemon=True).start()
 
+                retries = []
                 try:
-                    with DEADLINE.set(deadline), NETWORK_PROGRESS.set(progress):
+                    with (
+                        DEADLINE.set(deadline),
+                        NETWORK_PROGRESS.set(progress),
+                        RETRY_STATS.set(retries.append),
+                    ):
                         if deadline <= time.monotonic():
                             raise TimeoutError
                         if typed or msg.get("image"):
@@ -257,6 +262,12 @@ def process(client, db, config):
                                 audit=audit,
                             )
                 finally:
+                    audit["retry_count"] = len(retries)
+                    audit["retry_ms"] = sum(
+                        r["wait_ms"] + r["call_ms"] for r in retries
+                    )
+                    if retries:
+                        audit["retry_steps"] = retries
                     progress(None)
                 if result.kind == "clarify" and (
                     not typed

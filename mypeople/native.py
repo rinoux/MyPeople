@@ -53,6 +53,8 @@ def orca_matches(lib, term):
     path = orca_db(lib.home)
     if not path.is_file() or lib.home != Path.home():
         return {}
+    if lib.orca_unavailable:
+        return {}
     cmd = launcher("orca")
     if not cmd:
         return {}
@@ -80,10 +82,25 @@ def orca_matches(lib, term):
                     cmd + (["--cursor", cursor] if cursor else []),
                     env=agent_env(),
                     timeout=remaining(30),
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     creationflags=NO_WINDOW,
                 )
-            )["result"]
+            )
+            if page.get("error", {}).get("code") == "runtime_unavailable":
+                lib.orca_unavailable = True
+                break
+            page = page["result"]
+        except subprocess.CalledProcessError as exc:
+            for data in (exc.output, exc.stderr):
+                try:
+                    if json.loads(data)["error"]["code"] == "runtime_unavailable":
+                        lib.orca_unavailable = True
+                        break
+                except ValueError, TypeError, KeyError:
+                    continue
+            if hits or lib.orca_unavailable:
+                break
+            raise
         except ERRORS:
             if hits:
                 break
@@ -96,6 +113,8 @@ def orca_matches(lib, term):
         if not cursor or cursor in cursors:
             break
         cursors.add(cursor)
+    if not hits:
+        return {}
     grouped = {}
     for kind, key in hits:
         if kind in lib.sources:
@@ -159,45 +178,84 @@ def key_id(kind, key):
 
 
 def matches(lib, kind, term, orca=None):
-    if not term or kind not in lib.sources:
-        return []
-    try:
-        ids = set(provider_ids(lib, kind, term))
+    return matches_many(lib, kind, {term: orca})[term]
+
+
+def matches_many(lib, kind, queries):
+    hits = {term: [] for term in queries}
+    if kind not in lib.sources:
+        return hits
+    targets = {}
+    for term, orca in queries.items():
+        if not term:
+            continue
+        try:
+            ids = set(provider_ids(lib, kind, term))
+        except ERRORS:
+            lib.native_incomplete.add(kind)
+            continue
         route = {"workbuddy": "titles", "agy": "fts", "dsh": "fts"}.get(kind)
         if not ids and orca:
             ids = orca.get(kind, set())
             route = "orca search"
-        if not ids:
-            return []
-        hits = []
-        for s in SOURCES[kind](lib.home):
-            if key_id(kind, s.key) not in ids or not lib.allows_workspace(s.workspace):
-                continue
-            # Verify against the visible transcript, never expose provider snippets or tool events.
-            seq = 0
-            best = None
-            for role, at, body in s.events():
-                if role not in ("user", "assistant") or not body.strip():
-                    continue
-                seq += 1
-                pos = body.casefold().find(term.casefold())
-                if pos >= 0 or (not best and term.casefold() in s.title.casefold()):
-                    best = {
-                        "id": identity(kind, s.key),
-                        "source": kind,
-                        "seq": seq,
-                        "at": at,
-                        "role": role,
-                        "title": s.title,
-                        "excerpt": body[max(0, pos - 90) : pos + 230],
-                        "provider": route,
-                        "updated": s.updated,
-                    }
-            if best:
-                hits.append(best)
+        for key in ids:
+            targets.setdefault(key, []).append((term, term.casefold(), route))
+    if not targets:
         return hits
+    files = kind in ("agy", "workbuddy", "dsh", "claude")
+    selection = (
+        {
+            "ids": set(targets),
+            "cache": lib.session_paths,
+            "incomplete": lib.native_incomplete,
+        }
+        if files
+        else {}
+    )
+    if kind == "orca":
+        selection = {"ids": set(targets)}
+    try:
+        for s in SOURCES[kind](lib.home, **selection):
+            terms = targets.get(key_id(kind, s.key))
+            if not terms or not lib.allows_workspace(s.workspace):
+                continue
+            try:
+                # Verify all keywords in one pass over the visible transcript.
+                seq = 0
+                best = {}
+                sid = identity(kind, s.key)
+                title = s.title.casefold()
+                for role, at, body in s.events():
+                    if role not in ("user", "assistant") or not body.strip():
+                        continue
+                    seq += 1
+                    folded = body.casefold()
+                    for term, needle, route in terms:
+                        pos = folded.find(needle)
+                        if pos >= 0 or (term not in best and needle in title):
+                            best[term] = {
+                                "id": sid,
+                                "source": kind,
+                                "seq": seq,
+                                "at": at,
+                                "role": role,
+                                "title": s.title,
+                                "excerpt": body[max(0, pos - 90) : pos + 230],
+                                "provider": route,
+                                "updated": s.updated,
+                            }
+            except ERRORS:
+                lib.native_incomplete.add(kind)
+                continue
+            for term, hit in best.items():
+                if files:
+                    hit["_session"] = s
+                elif kind == "orca":
+                    hit["_session"] = s.key
+                hits[term].append(hit)
     except ERRORS:
-        return []
+        lib.native_incomplete.add(kind)
+    return hits
 
 
 def resolve(lib, sid, engine):

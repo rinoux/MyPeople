@@ -77,7 +77,13 @@ class Tray(unittest.TestCase):
         client.conversation.return_value = {"messages": [self.msg]}
 
         def run(*args, **kwargs):
+            from mypeople.runtime import RETRY_STATS
+
             args[-1]("verify:3")
+
+            RETRY_STATS.get()(
+                {"network": True, "failed_ms": 500, "wait_ms": 2000, "call_ms": 700}
+            )
             args[-1]("network_retry")
             args[-1]("network_resumed")
             args[-1]("tool_error")
@@ -92,7 +98,14 @@ class Tray(unittest.TestCase):
             config.write_text(
                 json.dumps({"from": ["*"], "after": 0, "sources": ["all"]})
             )
-            self.assertTrue(process(client, self.db, config))
+            with patch("sys.stderr") as err:
+                self.assertTrue(process(client, self.db, config))
+            final = next(
+                json.loads(c.args[0])
+                for c in err.write.call_args_list
+                if '"state": "answered"' in c.args[0]
+            )
+            self.assertEqual((final["retry_count"], final["retry_ms"]), (1, 2700))
         while not client.tray.empty():
             _, *args = client.tray.get()
             record(self.db, *args)
@@ -107,6 +120,7 @@ class Tray(unittest.TestCase):
         )
         self.assertIn("网络连接异常，正在重试", [e[1] for e in turn["events"]])
         self.assertNotIn("network_retry", str(client.call.call_args_list))
+        self.assertNotIn("retry_steps", str(client.call.call_args_list))
         for detail in ("tool_error", "no_matches"):
             self.assertNotIn(detail, str(client.call.call_args_list))
         self.assertIn("本次查询失败", [e[1] for e in turn["events"]])
