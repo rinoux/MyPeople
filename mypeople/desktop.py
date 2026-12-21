@@ -1,11 +1,13 @@
 """Native tray host. Only a bundled document and a narrow pipe to the inbox."""
 
+import html
 import json
 import queue
 import re
 import sys
 import threading
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 from .tray import MODES
@@ -18,6 +20,7 @@ def document():
         .read_text("utf8")
         .replace("/*STYLE*/", (root / "style.css").read_text("utf8"))
         .replace("/*SCRIPT*/", (root / "panel.js").read_text("utf8"))
+        .replace("/*VERSION*/", html.escape(f"v{version('mypeople')}"))
     )
 
 

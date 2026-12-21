@@ -236,10 +236,14 @@ class Tray(unittest.TestCase):
         )
 
     def test_ui_bundled(self):
+        from importlib.metadata import version
+
         html = document()
         self.assertIn("window.receive", html)
         self.assertIn("default-src 'none'", html)
         self.assertNotIn("/*STYLE*/", html)
+        self.assertNotIn("/*VERSION*/", html)
+        self.assertIn(f"v{version('mypeople')}", html)
         self.assertNotIn("innerHTML", html)
 
     def test_pipe_preferences_and_reopen(self):

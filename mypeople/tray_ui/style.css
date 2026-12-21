@@ -102,6 +102,15 @@ svg {
   font-size: 17px;
   letter-spacing: -0.5px;
 }
+.ver {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-left: -4px;
+  padding-top: 2px;
+}
 .head small {
   color: var(--accent);
   display: flex;
