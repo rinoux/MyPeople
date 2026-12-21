@@ -1,16 +1,20 @@
 import hashlib
 import json
+import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .index import REF, SOURCES, connect, identity, redact, sync, tokens
+from .sources import agy, claude, codex, dsh, orca, workbuddy
 
 
 class Library:
     def __init__(self, home, path, sources, allow_resources=False, *, projects=()):
         self.home = home
         self.session_paths = {}
+        self.session_keys = {}
+        self._local = threading.local()
         self.orca_unavailable = False
         self.native_incomplete = set()
         self.projects = tuple(Path(p) for p in projects)
@@ -26,32 +30,68 @@ class Library:
         self.allow_resources = allow_resources
         self.deduplicate_excerpts = True
 
+    @contextmanager
+    def workspace_cache(self):
+        if getattr(self._local, "ws_cache", None) is not None:
+            yield
+            return
+        resolved = []
+        for root in self.projects:
+            try:
+                if root.is_absolute() and root.resolve(strict=True) == root:
+                    resolved.append(root)
+            except OSError, ValueError, RuntimeError:
+                continue
+        self._local.resolved_projects = tuple(resolved)
+        self._local.ws_cache = {}
+        try:
+            yield
+        finally:
+            self._local.ws_cache = None
+            self._local.resolved_projects = None
+
     def allows_workspace(self, workspace):
         if not self.projects:
             return True
         if not isinstance(workspace, str) or not workspace:
             return False
+        cache = getattr(self._local, "ws_cache", None)
+        resolved = getattr(self._local, "resolved_projects", None)
+        if cache is not None and workspace in cache:
+            return cache[workspace]
         try:
             items = json.loads(workspace) if workspace.startswith("[") else [workspace]
             if not isinstance(items, list) or not items:
-                return False
-            for item in items:
-                if not isinstance(item, str) or not item:
-                    return False
-                path = Path.from_uri(item) if item.startswith("file:") else Path(item)
-                if not path.is_absolute() or not path.is_dir():
-                    return False
-                folder = path.resolve(strict=True)
-                if not any(
-                    root.is_absolute()
-                    and folder.is_relative_to(root)
-                    and root.resolve(strict=True) == root
-                    for root in self.projects
-                ):
-                    return False
-            return True
+                allowed = False
+            else:
+                roots = resolved if resolved is not None else self.projects
+                allowed = True
+                for item in items:
+                    if not isinstance(item, str) or not item:
+                        allowed = False
+                        break
+                    path = Path.from_uri(item) if item.startswith("file:") else Path(item)
+                    if not path.is_absolute() or not path.is_dir():
+                        allowed = False
+                        break
+                    folder = path.resolve(strict=True)
+                    if resolved is not None:
+                        matched = any(folder.is_relative_to(root) for root in roots)
+                    else:
+                        matched = any(
+                            root.is_absolute()
+                            and folder.is_relative_to(root)
+                            and root.resolve(strict=True) == root
+                            for root in roots
+                        )
+                    if not matched:
+                        allowed = False
+                        break
         except OSError, ValueError, RuntimeError:
-            return False
+            allowed = False
+        if cache is not None:
+            cache[workspace] = allowed
+        return allowed
 
     def context_sources(self) -> list[dict]:
         """Return enabled sources, sync status, session counts and resource scope. No message content."""
@@ -101,7 +141,7 @@ class Library:
         if limit < 1:
             raise ValueError("limit must be positive")
         terms = list(dict.fromkeys(tokens(query)))
-        with closing(connect(self.path)) as db:
+        with closing(connect(self.path)) as db, self.workspace_cache():
             ages = {s: t for s, t in db.execute("select source,at from scans")}
             due = [
                 s
@@ -125,14 +165,6 @@ class Library:
                     or changes.get(s, {}).get("failed")
                 ):
                     warnings.append(s)
-            filters = "s.source in (" + ",".join("?" for _ in allowed) + ")"
-            params = list(allowed)
-            if workspace:
-                filters += " and instr(lower(s.workspace), lower(?))>0"
-                params.append(workspace)
-            if since or until:
-                filters += " and coalesce(nullif(m.at,0),s.updated) between ? and ?"
-                params.extend([since, until or 2**62])
             if not query and not (since or workspace):
                 raise ValueError("Provide a query, since or workspace")
             if query and not terms:
@@ -144,58 +176,122 @@ class Library:
                 else [" AND "]
             )
             hits = []
-            for join in variants:
-                fulltext = bool(terms) and not any(
-                    len(w) == 1 and "\u3400" <= w <= "\u9fff" for w in terms
-                )
-                cond = ""
-                table = "messages m"
-                order = "s.updated desc,m.seq desc"
-                args = []
-                if fulltext:
-                    table = "idx join messages m on m.rowid=idx.rowid"
-                    cond = "idx match ? and "
-                    args = [join.join('"' + t + '"' for t in terms)]
-                    order = "idx.rank,s.updated desc"
-                elif query:
-                    cond = "instr(lower(m.body),lower(?))>0 and "
-                    args = [query]
-                sql = f"""select s.id,s.source,s.title,s.workspace,s.updated,m.seq,m.at,m.role,m.body
-                        from {table} join sessions s on s.id=m.sid
-                        where {cond}{filters} order by {order},s.id,m.seq desc"""
-                seen = set()
+            mode = "recent"
+            if not query:
+                s_filters = "s.source in (" + ",".join("?" for _ in allowed) + ")"
+                s_params = list(allowed)
+                if workspace:
+                    s_filters += " and instr(lower(s.workspace), lower(?))>0"
+                    s_params.append(workspace)
                 excerpts = set()
-                for row in db.execute(sql, (*args, *params)):
-                    if row["id"] in seen or not self.allows_workspace(row["workspace"]):
+                for s_row in db.execute(
+                    f"select s.id,s.source,s.title,s.workspace,s.updated from sessions s where {s_filters} order by s.updated desc,s.id",
+                    s_params,
+                ):
+                    if not self.allows_workspace(s_row["workspace"]):
                         continue
-                    hit = dict(row)
-                    body = hit.pop("body")
-                    low = body.casefold()
-                    start = low.find(query.casefold())
-                    if start < 0:
-                        start = min((low.find(t) for t in terms if t in low), default=0)
-                    hit["excerpt"] = body[max(0, start - 90) : start + 220]
-                    hit["offset"] = max(0, start - 90)
-                    # Identical questions can have contradictory answers.
-                    if (
-                        self.deduplicate_excerpts
-                        and hit["role"] == "assistant"
-                        and hit["excerpt"] in excerpts
+                    m_cond = "m.sid=?"
+                    m_args = [s_row["id"]]
+                    if since or until:
+                        m_cond += " and coalesce(nullif(m.at,0),?) between ? and ?"
+                        m_args.extend([s_row["updated"], since, until or 2**62])
+                    for m_row in db.execute(
+                        f"select m.seq,m.at,m.role,m.body from messages m where {m_cond} order by m.seq desc",
+                        m_args,
                     ):
-                        continue
-                    if hit["role"] == "assistant":
-                        excerpts.add(hit["excerpt"])
-                    hits.append(hit)
-                    seen.add(row["id"])
+                        hit = {
+                            "id": s_row["id"],
+                            "source": s_row["source"],
+                            "title": s_row["title"],
+                            "workspace": s_row["workspace"],
+                            "updated": s_row["updated"],
+                            "seq": m_row["seq"],
+                            "at": m_row["at"],
+                            "role": m_row["role"],
+                            "excerpt": m_row["body"][:220],
+                            "offset": 0,
+                        }
+                        if (
+                            self.deduplicate_excerpts
+                            and hit["role"] == "assistant"
+                            and hit["excerpt"] in excerpts
+                        ):
+                            continue
+                        if hit["role"] == "assistant":
+                            excerpts.add(hit["excerpt"])
+                        hits.append(hit)
+                        break
                     if len(hits) == limit:
                         break
-                if hits:
-                    break
+            else:
+                filters = "s.source in (" + ",".join("?" for _ in allowed) + ")"
+                params = list(allowed)
+                if workspace:
+                    filters += " and instr(lower(s.workspace), lower(?))>0"
+                    params.append(workspace)
+                if since or until:
+                    filters += " and coalesce(nullif(m.at,0),s.updated) between ? and ?"
+                    params.extend([since, until or 2**62])
+                for join in variants:
+                    mode = join.strip().lower()
+                    fulltext = bool(terms) and not any(
+                        len(w) == 1 and "\u3400" <= w <= "\u9fff" for w in terms
+                    )
+                    cond = ""
+                    table = "messages m"
+                    order = "s.updated desc,m.seq desc"
+                    args = []
+                    if fulltext:
+                        table = "idx join messages m on m.rowid=idx.rowid"
+                        cond = "idx match ? and "
+                        args = [join.join('"' + t + '"' for t in terms)]
+                        order = "idx.rank,s.updated desc"
+                    elif query:
+                        cond = "instr(lower(m.body),lower(?))>0 and "
+                        args = [query]
+                    sql = f"""select s.id,s.source,s.title,s.workspace,s.updated,m.seq,m.at,m.role,m.rowid as _rowid
+                            from {table} join sessions s on s.id=m.sid
+                            where {cond}{filters} order by {order},s.id,m.seq desc"""
+                    seen = set()
+                    excerpts = set()
+                    for row in db.execute(sql, (*args, *params)):
+                        if row["id"] in seen or not self.allows_workspace(
+                            row["workspace"]
+                        ):
+                            continue
+                        hit = dict(row)
+                        rowid = hit.pop("_rowid")
+                        body = db.execute(
+                            "select body from messages where rowid=?", (rowid,)
+                        ).fetchone()[0]
+                        low = body.casefold()
+                        start = low.find(query.casefold())
+                        if start < 0:
+                            start = min(
+                                (low.find(t) for t in terms if t in low), default=0
+                            )
+                        hit["excerpt"] = body[max(0, start - 90) : start + 220]
+                        hit["offset"] = max(0, start - 90)
+                        # Identical questions can have contradictory answers.
+                        if (
+                            self.deduplicate_excerpts
+                            and hit["role"] == "assistant"
+                            and hit["excerpt"] in excerpts
+                        ):
+                            continue
+                        if hit["role"] == "assistant":
+                            excerpts.add(hit["excerpt"])
+                        hits.append(hit)
+                        seen.add(row["id"])
+                        if len(hits) == limit:
+                            break
+                    if hits:
+                        break
             return {
                 "matches": hits,
                 "sync_ms": sync_ms,
                 "indexed_at": indexed_at,
-                "mode": "recent" if not terms else join.strip().lower(),
+                "mode": mode,
                 "incomplete_sources": warnings,
             }
 
@@ -260,28 +356,42 @@ class Library:
         with closing(connect(self.path)) as db:
             row = self.session(db, session_id)
         source = row["source"]
-        with closing(SOURCES[source](self.home)) as items:
-            for item in items:
-                if identity(source, item.key) != session_id:
-                    continue
-                if item.revision != row["revision"]:
-                    raise ValueError("Source changed. Refresh and list resources again")
-                i = 0
-                for role, name, value in item.events():
-                    if role == "resource":
-                        i += 1
-                        if i == idx and value is not None:
-                            raw = redact(
-                                value
-                                if isinstance(value, str)
-                                else json.dumps(value, ensure_ascii=False)
-                            )
-                            return {
-                                "name": redact(name),
-                                "text": raw[offset : offset + 4000],
-                                "length": len(raw),
-                            }
-                break
+        key = row["source_key"]
+        reader = SOURCES[source]
+        streams = []
+        if key and reader in (agy, workbuddy, dsh, claude):
+            streams.append(lambda: reader(self.home, exact=key))
+        elif key and reader in (orca, codex):
+            streams.append(lambda: reader(self.home, ids={key}))
+        # Fallback to full scan if key is missing or filename stem differs from WorkBuddy sessionId.
+        streams.append(lambda: reader(self.home))
+        for open_stream in streams:
+            with closing(open_stream()) as items:
+                found = False
+                for item in items:
+                    if identity(source, item.key) != session_id:
+                        continue
+                    found = True
+                    if item.revision != row["revision"]:
+                        raise ValueError("Source changed. Refresh and list resources again")
+                    i = 0
+                    for role, name, value in item.events():
+                        if role == "resource":
+                            i += 1
+                            if i == idx and value is not None:
+                                raw = redact(
+                                    value
+                                    if isinstance(value, str)
+                                    else json.dumps(value, ensure_ascii=False)
+                                )
+                                return {
+                                    "name": redact(name),
+                                    "text": raw[offset : offset + 4000],
+                                    "length": len(raw),
+                                }
+                    break
+                if found:
+                    break
         raise ValueError("Resource unavailable")
 
     def context_related(self, session_id: str, limit: int = 10) -> list[dict]:

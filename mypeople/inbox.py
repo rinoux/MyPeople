@@ -15,7 +15,19 @@ from .retention import prune
 from .tray import emit, initialize, serve
 
 
+def connect(path, timeout=20):
+    db = sqlite3.connect(path, timeout=timeout)
+    if str(path) != ":memory:":
+        db.execute("pragma journal_mode=WAL")
+        db.execute("pragma synchronous=NORMAL")
+    db.execute(f"pragma busy_timeout={int(timeout * 1000)}")
+    return db
+
+
 def prepare(db):
+    if db.execute("pragma database_list").fetchone()[2]:
+        db.execute("pragma journal_mode=WAL")
+        db.execute("pragma synchronous=NORMAL")
     db.executescript("""
         create table if not exists inbox(id integer primary key, payload text);
         create table if not exists jobs(id integer primary key,answer text,done integer,attempts integer,retry integer);
@@ -95,7 +107,7 @@ def daemon(client, path, marker=None):
     os.umask(0o077)
     from .responder import run
 
-    with closing(sqlite3.connect(path)) as db:
+    with closing(connect(path)) as db:
         prepare(db)
     wake = threading.Event()
     stop = threading.Event()
@@ -115,7 +127,7 @@ def daemon(client, path, marker=None):
             wake.set()
 
         threading.Thread(target=drain, daemon=True).start()
-    with closing(sqlite3.connect(path, timeout=10)) as db:
+    with closing(connect(path)) as db:
         prune(db)
     if not getattr(client, "tray", None):
         return run(client, path, wake, stop)
@@ -130,7 +142,7 @@ def daemon(client, path, marker=None):
 
 
 def listen(client, path, wake, stop, marker):
-    with closing(sqlite3.connect(path)) as db:
+    with closing(connect(path)) as db:
         delay = 1
         while not stop.is_set():
             started = time.monotonic()

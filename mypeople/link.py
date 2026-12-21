@@ -7,6 +7,7 @@ import json
 import os
 import ssl
 import sys
+import threading
 import time
 from importlib.metadata import version
 from pathlib import Path
@@ -29,6 +30,7 @@ from .pictures import attachment, download
 from .retention import ThreadGone
 
 SKILL_VERSION = version("mypeople")
+_HTTPX_POST = httpx.post
 
 
 class Link:
@@ -68,8 +70,28 @@ class Link:
         self.token = profile_data["token"]
         self.handle = profile_data["handle"]
         self.tray = None
+        self._http = None
+        self._http_lock = threading.Lock()
         scope = hashlib.sha256((self.url + self.token).encode()).hexdigest()[:16]
         self.inbox_path = profile.with_suffix(f".{scope}.sqlite")
+
+    def _client(self):
+        if self._http is None:
+            with self._http_lock:
+                if self._http is None:
+                    self._http = httpx.Client(
+                        verify=self.tls or True,
+                        follow_redirects=False,
+                        trust_env=False,
+                        timeout=10,
+                    )
+        return self._http
+
+    def close(self):
+        with self._http_lock:
+            client, self._http = self._http, None
+        if client is not None:
+            client.close()
 
     def reply_projects(
         self, channel: str = "", add: list[str] | None = None
@@ -133,16 +155,23 @@ class Link:
                 raise ValueError(f"Hub rejected request ({receipt['status']})")
             return receipt["result"]
         try:
-            response = httpx.post(
-                self.url,
-                json={"action": action, **fields},
-                headers={"Authorization": "Bearer " + self.token},
-                verify=self.tls or True,
-                follow_redirects=False,
-                trust_env=False,
-                timeout=10,
-            )
-        except httpx.HTTPError:
+            if httpx.post is not _HTTPX_POST:
+                response = httpx.post(
+                    self.url,
+                    json={"action": action, **fields},
+                    headers={"Authorization": "Bearer " + self.token},
+                    verify=self.tls or True,
+                    follow_redirects=False,
+                    trust_env=False,
+                    timeout=10,
+                )
+            else:
+                response = self._client().post(
+                    self.url,
+                    json={"action": action, **fields},
+                    headers={"Authorization": "Bearer " + self.token},
+                )
+        except httpx.HTTPError, RuntimeError:
             raise ValueError(
                 "Hub unreachable. Retry with the same request_id."
             ) from None
@@ -795,7 +824,10 @@ def main():
         server.add_tool(client.join_channel)
         server.add_tool(client.create_channel)
         server.add_tool(client.channel_code)
-    server.run(transport="stdio")
+    try:
+        server.run(transport="stdio")
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":

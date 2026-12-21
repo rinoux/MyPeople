@@ -550,3 +550,66 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(parent(h.lib, sid, h.engine), (self.key, None))
             chat.workspace = str(self.home)
             self.assertIsNone(parent(h.lib, sid, h.engine))
+
+    def test_orca_max_pages_and_skips_record_scan_without_external_hits(self):
+        from mypeople.native import ORCA_MAX_PAGES, orca_matches
+
+        path = self.home / "orca.db"
+        path.touch()
+        lib = self.history("orca", "codex").lib
+        pages = [
+            {
+                "hits": [
+                    {
+                        "agent": "orca",
+                        "sessionId": f"s{i}",
+                        "cwd": str(self.allowed),
+                    }
+                ],
+                "nextCursor": f"c{i}",
+            }
+            for i in range(ORCA_MAX_PAGES + 2)
+        ]
+        with (
+            patch("mypeople.native.orca_db", return_value=path),
+            patch("mypeople.native.launcher", return_value=["orca"]),
+            patch(
+                "subprocess.check_output",
+                side_effect=[json.dumps({"result": x}) for x in pages],
+            ) as search,
+            patch(
+                "mypeople.native.readonly", side_effect=AssertionError("scanned db")
+            ),
+        ):
+            result = orca_matches(lib, "主题")
+        self.assertEqual(search.call_count, ORCA_MAX_PAGES)
+        self.assertIn("orca", lib.native_incomplete)
+        self.assertEqual(len(result["orca"]), ORCA_MAX_PAGES)
+
+    def test_resolve_uses_exact_key_without_full_walk(self):
+        from contextlib import closing
+
+        from mypeople.index import connect, identity, sync
+        from mypeople.native import resolve
+
+        t = self.home / ".gemini/antigravity-cli/brain" / self.key / "transcript.jsonl"
+        t.parent.mkdir(parents=True)
+        t.write_text(json.dumps({"type": "USER_INPUT", "content": "hello"}) + "\n")
+        meta = self.home / ".gemini/antigravity-cli/conversation_summaries.db"
+        with closing(sqlite3.connect(meta)) as db:
+            db.execute(
+                "create table conversation_summaries(conversation_id,title,workspace_uris)"
+            )
+            db.execute(
+                "insert into conversation_summaries values(?,?,?)",
+                (self.key, "topic", str(self.allowed)),
+            )
+            db.commit()
+        h = self.history("agy")
+        with closing(connect(h.lib.path)) as db:
+            sync(db, self.home, ["agy"], h.lib.allows_workspace)
+        sid = identity("agy", t.relative_to(self.home).as_posix())
+        with patch("mypeople.sources.os.walk", side_effect=AssertionError("walked")):
+            session = resolve(h.lib, sid, h.engine)
+        self.assertIsNotNone(session)
+        self.assertEqual(session.key, t.relative_to(self.home).as_posix())

@@ -2,7 +2,6 @@
 
 import json
 import queue
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -78,13 +77,27 @@ def retry_failed(db, mid, seq):
 
 
 def history(db):
-    rows = db.execute("""
-        select d.mid,i.payload,d.at,d.state,d.label,d.reply,d.seq from duty d
-        join inbox i on i.id=d.mid order by d.seq
-    """)
+    started = not db.in_transaction
+    if started:
+        db.execute("begin")
+    try:
+        msgs = {
+            mid: json.loads(payload)
+            for mid, payload in db.execute(
+                "select i.id,i.payload from inbox i where exists(select 1 from duty d where d.mid=i.id)"
+            )
+        }
+        duty_rows = db.execute(
+            "select mid,at,state,label,reply,seq from duty order by seq"
+        ).fetchall()
+    finally:
+        if started and db.in_transaction:
+            db.commit()
     threads = {}
-    for mid, payload, at, state, label, reply, seq in rows:
-        msg = json.loads(payload)
+    for mid, at, state, label, reply, seq in duty_rows:
+        msg = msgs.get(mid)
+        if msg is None:
+            continue
         turns = threads.setdefault(msg["thread"], {})
         turn = turns.setdefault(
             mid,
@@ -130,8 +143,10 @@ def initialize(db):
 
 
 def serve(client, stop, wake=None):
+    from .inbox import connect as connect_inbox
+
     path = client.inbox_path
-    with closing(sqlite3.connect(path, timeout=10)) as db:
+    with closing(connect_inbox(path)) as db:
         initialize(db)
         pref = path.with_suffix(".notifications")
         mode = pref.read_text(encoding="utf8") if pref.exists() else MODES[0]

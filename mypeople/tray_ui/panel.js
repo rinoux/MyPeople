@@ -340,8 +340,9 @@ document.onkeydown = (e) => {
   }
 };
 window.receive = (update) => {
-  const { directory, ...data } = update;
+  const { directory, tab, ...data } = update;
   Object.assign(current, data);
+  if (tab === "duty" && $("#duty").hidden) tabs[0].click();
   let namesChanged = false;
   if (directory !== undefined) {
     stale = !directory;

@@ -9,8 +9,10 @@ import time
 
 from . import NO_WINDOW
 from .dialogue import remaining
-from .engines import DISABLED, codex_restrictions
+from .engines import DISABLED, classify_codex_error, codex_restrictions
 from .proxy import proxy_env
+
+MAX_SEARCH_PAGES = 5
 
 
 class Codex:
@@ -119,7 +121,7 @@ class Codex:
         complete = set()
         waiting = iter(terms)
 
-        def submit(term, cursor=None, seen=None):
+        def submit(term, cursor=None, seen=None, pages=1):
             started = time.perf_counter()
             rid = self.request(
                 "thread/search",
@@ -128,7 +130,7 @@ class Codex:
                 archived=False,
                 limit=100,
             )
-            pending[rid] = (term, started, seen if seen is not None else set())
+            pending[rid] = (term, started, seen if seen is not None else set(), pages)
 
         try:
             for _ in range(min(2, len(terms))):
@@ -137,7 +139,7 @@ class Codex:
                 msg = self.get()
                 if "method" in msg or msg.get("id") not in pending:
                     continue
-                term, started, seen = pending.pop(msg["id"])
+                term, started, seen, pages = pending.pop(msg["id"])
                 stats[term]["pages"].append(
                     round((time.perf_counter() - started) * 1000)
                 )
@@ -147,9 +149,9 @@ class Codex:
                     cursor = page.get("nextCursor")
                     if not cursor:
                         complete.add(term)
-                    elif cursor not in seen:
+                    elif cursor not in seen and pages < MAX_SEARCH_PAGES:
                         seen.add(cursor)
-                        submit(term, cursor, seen)
+                        submit(term, cursor, seen, pages + 1)
                         continue
                 following = next(waiting, None)
                 if following is not None:
@@ -231,6 +233,13 @@ class Codex:
                     raise ValueError("unexpected item")
             if msg.get("method") == "turn/completed":
                 if data["turn"]["status"] != "completed" or not answer:
+                    err = data["turn"].get("error")
+                    err_text = (
+                        err.get("message") if isinstance(err, dict) else str(err or "")
+                    )
+                    code = classify_codex_error(err_text)
+                    if code:
+                        raise ValueError(code)
                     raise ValueError("fork turn")
                 return answer
 

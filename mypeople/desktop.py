@@ -3,7 +3,6 @@
 import json
 import queue
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -69,8 +68,125 @@ def mac(events):
     controller = A.NSViewController.alloc().init()
     view = None
     ready = False
-    pending = next_check = 0
+    pending = next_check = notice_until = 0
     button.setTitle_("MP")
+    notice_w, notice_h, notice_r = 324, 68, 14
+    notice_panel = A.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        A.NSMakeRect(0, 0, notice_w, notice_h),
+        A.NSWindowStyleMaskBorderless | A.NSWindowStyleMaskNonactivatingPanel,
+        A.NSBackingStoreBuffered,
+        False,
+    )
+    notice_panel.setLevel_(A.NSStatusWindowLevel)
+    notice_panel.setOpaque_(False)
+    notice_panel.setBackgroundColor_(A.NSColor.clearColor())
+    notice_panel.setHasShadow_(True)
+    notice_panel.setHidesOnDeactivate_(False)
+    notice_panel.setCollectionBehavior_(
+        A.NSWindowCollectionBehaviorCanJoinAllSpaces
+        | A.NSWindowCollectionBehaviorTransient
+    )
+    notice_mask = A.NSImage.alloc().initWithSize_(A.NSMakeSize(notice_w, notice_h))
+    notice_mask.lockFocus()
+    A.NSColor.blackColor().setFill()
+    A.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+        A.NSMakeRect(0, 0, notice_w, notice_h), notice_r, notice_r
+    ).fill()
+    notice_mask.unlockFocus()
+    notice_mask.setTemplate_(True)
+    notice_bg = A.NSVisualEffectView.alloc().initWithFrame_(
+        A.NSMakeRect(0, 0, notice_w, notice_h)
+    )
+    notice_bg.setMaterial_(A.NSVisualEffectMaterialPopover)
+    notice_bg.setBlendingMode_(A.NSVisualEffectBlendingModeBehindWindow)
+    notice_bg.setState_(A.NSVisualEffectStateActive)
+    notice_bg.setMaskImage_(notice_mask)
+    notice_bg.setWantsLayer_(True)
+    notice_bg.layer().setCornerRadius_(notice_r)
+    notice_bg.layer().setMasksToBounds_(True)
+    notice_bg.layer().setBorderWidth_(0.5)
+    notice_bg.layer().setBorderColor_(A.NSColor.separatorColor().CGColor())
+    notice_badge = A.NSView.alloc().initWithFrame_(A.NSMakeRect(14, 16, 36, 36))
+    notice_badge.setWantsLayer_(True)
+    notice_badge.layer().setCornerRadius_(9)
+    notice_badge.layer().setMasksToBounds_(True)
+    notice_badge.layer().setBackgroundColor_(A.NSColor.controlAccentColor().CGColor())
+    notice_icon = A.NSImageView.alloc().initWithFrame_(A.NSMakeRect(6, 6, 24, 24))
+    symbol = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+        "bubble.left.and.bubble.right.fill", "MyPeople"
+    )
+    if symbol is not None:
+        cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+            16, A.NSFontWeightMedium
+        )
+        notice_icon.setImage_(symbol.imageWithSymbolConfiguration_(cfg))
+        notice_icon.setContentTintColor_(A.NSColor.whiteColor())
+    notice_badge.addSubview_(notice_icon)
+    notice_title = A.NSTextField.labelWithString_("MyPeople")
+    notice_title.setFont_(A.NSFont.boldSystemFontOfSize_(13))
+    notice_title.setTextColor_(A.NSColor.labelColor())
+    notice_title.setFrame_(A.NSMakeRect(62, 37, 180, 18))
+    notice_hint = A.NSTextField.labelWithString_("点击查看")
+    notice_hint.setFont_(A.NSFont.systemFontOfSize_(11))
+    notice_hint.setTextColor_(A.NSColor.tertiaryLabelColor())
+    notice_hint.setAlignment_(A.NSTextAlignmentRight)
+    notice_hint.setFrame_(A.NSMakeRect(244, 38, 66, 16))
+    notice_body = A.NSTextField.labelWithString_("")
+    notice_body.setFont_(A.NSFont.systemFontOfSize_(13))
+    notice_body.setTextColor_(A.NSColor.secondaryLabelColor())
+    notice_body.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+    notice_body.setFrame_(A.NSMakeRect(62, 15, 248, 19))
+    notice_button = A.NSButton.alloc().initWithFrame_(
+        A.NSMakeRect(0, 0, notice_w, notice_h)
+    )
+    notice_button.setTitle_("")
+    notice_button.setTransparent_(True)
+    notice_button.setBordered_(False)
+    notice_bg.addSubview_(notice_badge)
+    notice_bg.addSubview_(notice_title)
+    notice_bg.addSubview_(notice_hint)
+    notice_bg.addSubview_(notice_body)
+    notice_bg.addSubview_(notice_button)
+    notice_panel.setContentView_(notice_bg)
+
+    def hide_notice():
+        nonlocal notice_until
+        notice_until = 0
+        notice_panel.orderOut_(None)
+
+    def show_notice(text):
+        nonlocal notice_until
+        if pop.isShown():
+            return
+        screen = (
+            button.window().screen() if button.window() is not None else None
+        ) or A.NSScreen.mainScreen()
+        if screen is not None:
+            vf = screen.visibleFrame()
+            notice_panel.setFrameOrigin_(
+                A.NSMakePoint(
+                    vf.origin.x + vf.size.width - notice_w - 12,
+                    vf.origin.y + vf.size.height - notice_h - 10,
+                )
+            )
+        notice_body.setStringValue_(text)
+        notice_until = time.monotonic() + 5.0
+        notice_panel.invalidateShadow()
+        notice_panel.orderFrontRegardless()
+
+    def open_popover(duty_tab=False):
+        hide_notice()
+        if not pop.isShown():
+            app.activateIgnoringOtherApps_(True)
+            pop.showRelativeToRect_ofView_preferredEdge_(
+                button.bounds(), button, A.NSMinYEdge
+            )
+            command("show")
+            check_panel()
+        if duty_tab and ready:
+            view.evaluateJavaScript_completionHandler_(
+                'window.receive({"tab":"duty"})', None
+            )
     loading = A.NSTextField.labelWithString_("正在加载 MyPeople…")
     loading.setAlignment_(A.NSTextAlignmentCenter)
     loading.setAutoresizingMask_(
@@ -135,12 +251,10 @@ def mac(events):
             if pop.isShown():
                 pop.performClose_(sender)
             else:
-                app.activateIgnoringOtherApps_(True)
-                pop.showRelativeToRect_ofView_preferredEdge_(
-                    button.bounds(), button, A.NSMinYEdge
-                )
-                command("show")
-                check_panel()
+                open_popover()
+
+        def openNotice_(self, sender):
+            open_popover(duty_tab=True)
 
         def popoverDidClose_(self, note):
             nonlocal pending
@@ -166,6 +280,8 @@ def mac(events):
                     command(value)
 
         def tick_(self, timer):
+            if notice_until and time.monotonic() >= notice_until:
+                hide_notice()
             if pop.isShown():
                 now = time.monotonic()
                 if pending and now - pending >= 2:
@@ -201,15 +317,7 @@ def mac(events):
                     n = sum(not turns[-1]["done"] for turns in data["threads"])
                     button.setTitle_(f" {n}" if n else "")
                 if note := data.pop("notice", None):
-                    subprocess.Popen(
-                        [
-                            "/usr/bin/osascript",
-                            "-e",
-                            'on run argv\n display notification (item 1 of argv) with title "MyPeople"\nend run',
-                            note,
-                        ],
-                        stdout=subprocess.DEVNULL,
-                    )
+                    show_notice(note)
                 view.evaluateJavaScript_completionHandler_(
                     "window.receive(" + json.dumps(data) + ")", None
                 )
@@ -221,6 +329,8 @@ def mac(events):
                     check_panel()
 
     delegate = Delegate.alloc().init()
+    notice_button.setTarget_(delegate)
+    notice_button.setAction_("openNotice:")
     config.userContentController().addScriptMessageHandler_name_(delegate, "tray")
     load_panel()
     pop.setContentViewController_(controller)
@@ -365,8 +475,18 @@ def windows(events):
                     tray.ShowBalloonTip(5000, "MyPeople", note, F.ToolTipIcon.Info)
                 browser.CoreWebView2.PostWebMessageAsJson(json.dumps(data))
 
+        def open_duty(*args):
+            if not form.Visible:
+                fit(F.Screen.FromPoint(F.Cursor.Position).WorkingArea)
+                form.Show()
+                form.Activate()
+                command("show")
+            if browser.CoreWebView2 is not None:
+                browser.CoreWebView2.PostWebMessageAsJson('{"tab":"duty"}')
+
         form.Deactivate += hide
         tray.Click += toggle
+        tray.BalloonTipClicked += open_duty
 
         def closing(sender, e):
             e.Cancel = True

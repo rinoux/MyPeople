@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from contextvars import copy_context
 from datetime import datetime
 from functools import wraps
@@ -31,6 +31,8 @@ from .runtime import NETWORK_PROGRESS, RETRY_STATS, AgentRuntime, snapshot_answe
 SENSITIVE = re.compile(
     r"(?i)https?://\S+|(?:[a-z]:[\\/]|/(?:Users|home|private|var|etc)/)\S+|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?|\b1[3-9]\d{9}\b|[a-z0-9_-]{28,}"
 )
+MAX_SNAPSHOT_LOOKUPS = 3
+HARD_ENGINE_ERRORS = {"authentication", "configuration", "desktop_unavailable"}
 
 
 def clean(body):
@@ -153,44 +155,50 @@ class History:
     def native_hits(self, terms, stats):
         hits = {}
         missing = []
-        for term in terms:
-            if term in self.native_cache:
-                stats[term]["cached"] = True
-                hits[term] = [
-                    row
-                    for row in self.native_cache[term]
-                    if self.lib.allows_workspace(row["thread"]["cwd"])
-                ]
-            elif term:
-                missing.append(term)
-        if not missing or not self.engine or self.native_disabled:
-            return hits
-        try:
-            if not self.native:
-                engine = self.engine
-                if engine["kind"] != "codex":
-                    exe = codex_path()
-                    if not exe or not (self.lib.home / ".codex").is_dir():
-                        return hits
-                    engine = {"exe": str(exe)}
-                self.native = Codex(engine, self.folder)
-            rows, complete = self.native.search_many(missing, stats)
-            for term, matches in rows.items():
-                hits[term] = [
-                    row
-                    for row in matches
-                    if not row["thread"]["ephemeral"]
-                    and self.lib.allows_workspace(row["thread"]["cwd"])
-                ]
-                if term in complete:
-                    self.native_cache[term] = hits[term]
-                else:
+        ws_ctx = (
+            self.lib.workspace_cache()
+            if isinstance(self.lib, Library)
+            else nullcontext()
+        )
+        with ws_ctx:
+            for term in terms:
+                if term in self.native_cache:
+                    stats[term]["cached"] = True
+                    hits[term] = [
+                        row
+                        for row in self.native_cache[term]
+                        if self.lib.allows_workspace(row["thread"]["cwd"])
+                    ]
+                elif term:
+                    missing.append(term)
+            if not missing or not self.engine or self.native_disabled:
+                return hits
+            try:
+                if not self.native:
+                    engine = self.engine
+                    if engine["kind"] != "codex":
+                        exe = codex_path()
+                        if not exe or not (self.lib.home / ".codex").is_dir():
+                            return hits
+                        engine = {"exe": str(exe)}
+                    self.native = Codex(engine, self.folder)
+                rows, complete = self.native.search_many(missing, stats)
+                for term, matches in rows.items():
+                    hits[term] = [
+                        row
+                        for row in matches
+                        if not row["thread"]["ephemeral"]
+                        and self.lib.allows_workspace(row["thread"]["cwd"])
+                    ]
+                    if term in complete:
+                        self.native_cache[term] = hits[term]
+                    else:
+                        stats[term]["partial"] = True
+            except ValueError, OSError, EOFError, KeyError, TypeError, queue.Empty:
+                for term in missing:
                     stats[term]["partial"] = True
-        except ValueError, OSError, EOFError, KeyError, TypeError, queue.Empty:
-            for term in missing:
-                stats[term]["partial"] = True
-            self.close()
-            self.native_disabled = True
+                self.close()
+                self.native_disabled = True
         return hits
 
     def remember(self, sid, parent):
@@ -299,6 +307,10 @@ class History:
                     self.remember(sid, None)
                     return self.track("fork", result)
             except providers.ERRORS as exc:
+                if isinstance(exc, ValueError) and str(exc) in HARD_ENGINE_ERRORS:
+                    result["fallback"] = str(exc)
+                    result["unavailable"] = True
+                    return self.track("fork", result)
                 result["fallback"] = type(exc).__name__
         if session in self.parents:
             result["native_attempt"] = True
@@ -322,6 +334,11 @@ class History:
                 TypeError,
                 queue.Empty,
             ) as exc:
+                if isinstance(exc, ValueError) and str(exc) in HARD_ENGINE_ERRORS:
+                    result["fallback"] = str(exc)
+                    result["unavailable"] = True
+                    self.close()
+                    return self.track("fork", result)
                 result["fallback"] = (
                     str(exc)
                     if isinstance(exc, ValueError)
@@ -353,7 +370,9 @@ class History:
                         return self.track("fork", result, evidence)
                 answer = snapshot_answer(self.engine, self.question, evidence)
                 seen = {row["text"] for row in evidence}
-                while answer.lstrip().startswith("{"):
+                lookups = 0
+                while answer.lstrip().startswith("{") and lookups < MAX_SNAPSHOT_LOOKUPS:
+                    lookups += 1
                     term = json.loads(answer).get("lookup")
                     if not isinstance(term, str) or not term.strip():
                         raise ValueError("invalid lookup")
@@ -418,6 +437,7 @@ class History:
         kinds = [source] if source else self.lib.sources
         if refresh:
             self.lib.session_paths.clear()
+            self.lib.session_keys.clear()
             self.lib.orca_unavailable = False
             if "codex" in kinds:
                 self.native_cache.clear()

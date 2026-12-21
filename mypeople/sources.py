@@ -89,26 +89,36 @@ def codex_items(rows):
             yield resource(kind, [c.get("path") for c in obj.get("changes") or []])
 
 
-def codex(home):
+def codex(home, *, ids=None):
     root = home / ".codex"
     state, history = root / "state_5.sqlite", root / "thread_history_1.sqlite"
     if state.is_file() and history.is_file():
         with readonly(state) as meta, readonly(history) as data:
+            id_filter = (
+                " in (select value from json_each(?))" if ids is not None else None
+            )
+            id_args = (json.dumps(list(ids)),) if ids is not None else ()
             positions = {}
             visible = set()
             for (
                 key,
                 ordinal,
                 has_messages,
-            ) in data.execute("""select p.thread_id,p.next_rollout_ordinal,
+            ) in data.execute(
+                """select p.thread_id,p.next_rollout_ordinal,
                 exists(select 1 from thread_items t where t.thread_id=p.thread_id and item_type in ('userMessage','agentMessage'))
-                from thread_history_projection_state p"""):
+                from thread_history_projection_state p"""
+                + (f" where p.thread_id{id_filter}" if id_filter else ""),
+                id_args,
+            ):
                 positions[key] = ordinal
                 if has_messages:
                     visible.add(key)
             base = (root / "sessions").resolve()
             for key, updated, title, cwd, rollout in meta.execute(
                 "select id,updated_at_ms,title,cwd,rollout_path from threads where archived=0"
+                + (f" and id{id_filter}" if id_filter else ""),
+                id_args,
             ):
                 path = Path(rollout or "")
                 if (
@@ -278,13 +288,30 @@ def cached_project_dirs(path, source, revision):
     return project_dirs(path, source)
 
 
+@lru_cache(maxsize=4096)
+def cached_workbuddy_session(path, fingerprint):
+    if not fingerprint[4]:
+        return None
+    with path.open("rb") as stream:
+        return json.loads(stream.readline()).get("sessionId")
+
+
 def project_dirs(path, source):
     opener = zstd.open if source == "dsh" else open
     folders = set()
     try:
         with opener(path, "rb") as stream:
             for line in stream:
-                if not line.strip():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if (
+                    source == "claude"
+                    and b"cwd" not in stripped
+                    and b"\\u" not in stripped
+                    and stripped.startswith(b"{")
+                    and stripped.endswith(b"}")
+                ):
                     continue
                 item = json.loads(line)
                 if source == "dsh" and item.get("type") != "session":
@@ -398,20 +425,38 @@ def files(
                     cwd = workspace
                 else:
                     cwd = cached_project_dirs(path, source, fingerprint)
+            session = None
             if source == "workbuddy" and metadata is not None:
-                with path.open("rb") as stream:
-                    session = (
-                        json.loads(stream.readline()).get("sessionId")
-                        if stat.st_size
-                        else None
-                    )
-                if session not in metadata:
-                    continue
-                title, cwd = metadata[session]
+                fingerprint = (
+                    stat.st_dev,
+                    stat.st_ino,
+                    stat.st_ctime_ns,
+                    stat.st_mtime_ns,
+                    stat.st_size,
+                )
+                old, _ = previous(key) if previous else (None, None)
+                stem = path.stem
+                if old and stem in metadata:
+                    cand_title, cand_cwd = metadata[stem]
+                    if (
+                        old
+                        == rev
+                        + hashlib.sha256(
+                            str((stem, cand_title, cand_cwd)).encode()
+                        ).hexdigest()
+                    ):
+                        session, title, cwd = stem, cand_title, cand_cwd
+                if session is None:
+                    session = cached_workbuddy_session(path, fingerprint)
+                    if session not in metadata:
+                        continue
+                    title, cwd = metadata[session]
             if source == "agy":
                 key_id = path.relative_to(root).parts[0]
                 title, cwd = metadata.get(key_id, ("", ""))
-            if metadata is not None or source in ("dsh", "claude"):
+            if source == "workbuddy" and metadata is not None:
+                rev += hashlib.sha256(str((session, title, cwd)).encode()).hexdigest()
+            elif metadata is not None or source in ("dsh", "claude"):
                 rev += hashlib.sha256(str((title, cwd)).encode()).hexdigest()
         except OSError, ValueError, TypeError, AttributeError, EOFError, zstd.ZstdError:
             if incomplete is None:

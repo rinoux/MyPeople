@@ -99,7 +99,14 @@ class LiveFork:
                             result = {"answer": answer, "continued": continued}
                         except ERRORS as exc:
                             self.close()
-                            result = {"failure": type(exc).__name__}
+                            if (
+                                isinstance(exc, ValueError)
+                                and str(exc)
+                                in {"authentication", "configuration", "rate_limit"}
+                            ):
+                                result = {"failure": str(exc)}
+                            else:
+                                result = {"failure": type(exc).__name__}
                         try:
                             conn.sendall(json.dumps(result).encode())
                         except OSError:

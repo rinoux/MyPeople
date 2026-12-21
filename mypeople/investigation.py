@@ -145,6 +145,7 @@ class InvestigationManager:
         self.idle = {}
         self.lock = threading.Lock()
         self.capacity = capacity
+        self._config_cache = {}
 
     def take(self, key, history, policy):
         with self.lock:
@@ -222,8 +223,16 @@ class InvestigationManager:
         if not items:
             return
         try:
-            settings = json.loads(config.read_text())
+            st = config.stat()
+            fp = (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+            cached = self._config_cache.get(config)
+            if cached and cached[0] == fp:
+                settings = cached[1]
+            else:
+                settings = json.loads(config.read_text())
+                self._config_cache[config] = (fp, settings)
         except OSError, ValueError:
+            self._config_cache.pop(config, None)
             settings = {}
         for key, item in items:
             try:
@@ -247,7 +256,7 @@ class InvestigationManager:
 
     def reap(self, config):
         while True:
-            time.sleep(1)
+            time.sleep(2)
             self.sweep(config)
 
 

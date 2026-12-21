@@ -12,7 +12,8 @@ from .sources import SOURCES, agy, claude, codex_items, decode, dsh, workbuddy
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
- id TEXT PRIMARY KEY,source TEXT,revision TEXT,title TEXT,workspace TEXT,updated INTEGER);
+ id TEXT PRIMARY KEY,source TEXT,revision TEXT,title TEXT,workspace TEXT,updated INTEGER,source_key TEXT);
+CREATE INDEX IF NOT EXISTS sessions_source_updated ON sessions(source, updated DESC);
 CREATE TABLE IF NOT EXISTS prefixes(
  sid TEXT PRIMARY KEY, entries INTEGER, digest BLOB, seq INTEGER,rid INTEGER,latest INTEGER);
 CREATE TABLE IF NOT EXISTS messages(
@@ -76,6 +77,16 @@ def connect(path):
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA temp_store=MEMORY")
     db.executescript(SCHEMA)
+    try:
+        with db:
+            db.execute("begin immediate")
+            if "source_key" not in {
+                r[1] for r in db.execute("pragma table_info(sessions)")
+            }:
+                db.execute("alter table sessions add column source_key text")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
     return db
 
 
@@ -170,7 +181,7 @@ def ingest(db, source, sid, session):
         )
     db.executemany("insert or ignore into refs values(?,?)", ((sid, k) for k in refs))
     db.execute(
-        "insert or replace into sessions values(?,?,?,?,?,?)",
+        "insert or replace into sessions(id,source,revision,title,workspace,updated,source_key) values(?,?,?,?,?,?,?)",
         (
             sid,
             source,
@@ -178,6 +189,7 @@ def ingest(db, source, sid, session):
             title,
             redact(session.workspace),
             latest or session.updated,
+            session.key,
         ),
     )
     if session.raw:
@@ -201,51 +213,65 @@ def sync(db, home, sources, allows_workspace=None):
             "errors": {},
         }
         try:
-            with db:
-                db.execute("begin immediate")
-                old = {
-                    sid: (revision, workspace)
-                    for sid, revision, workspace in db.execute(
-                        "select id,revision,workspace from sessions where source=?",
-                        (source,),
-                    )
-                }
-                reader = SOURCES[source]
-                skipped = set()
-                if reader in (claude, dsh):
-                    sessions = reader(
-                        home,
-                        incomplete=skipped,
-                        previous=lambda key, old=old, source=source: old.get(
-                            identity(source, key), (None, None)
-                        ),
-                    )
-                elif reader in (workbuddy, agy):
-                    sessions = reader(home, incomplete=skipped)
-                else:
-                    sessions = reader(home)
-                for session in sessions:
-                    if allows_workspace and not allows_workspace(session.workspace):
-                        continue
-                    sid = identity(source, session.key)
-                    report["seen"] += 1
-                    if old.pop(sid, (None, None))[0] == session.revision:
-                        continue
-                    db.execute("savepoint one")
-                    try:
+            old = {
+                sid: (revision, workspace)
+                for sid, revision, workspace in db.execute(
+                    "select id,revision,workspace from sessions where source=?",
+                    (source,),
+                )
+            }
+            reader = SOURCES[source]
+            skipped = set()
+            if reader in (claude, dsh, workbuddy):
+                sessions = reader(
+                    home,
+                    incomplete=skipped,
+                    previous=lambda key, old=old, source=source: old.get(
+                        identity(source, key), (None, None)
+                    ),
+                )
+            elif reader is agy:
+                sessions = reader(home, incomplete=skipped)
+            else:
+                sessions = reader(home)
+            for session in sessions:
+                if allows_workspace and not allows_workspace(session.workspace):
+                    continue
+                sid = identity(source, session.key)
+                report["seen"] += 1
+                old_rev, _ = old.pop(sid, (None, None))
+                if old_rev == session.revision:
+                    continue
+                try:
+                    with db:
+                        db.execute("begin immediate")
+                        current = db.execute(
+                            "select revision from sessions where id=?", (sid,)
+                        ).fetchone()
+                        if current and (
+                            current[0] == session.revision
+                            or (old_rev is not None and current[0] != old_rev)
+                        ):
+                            continue
                         n, r = ingest(db, source, sid, session)
                         report["changed"] += 1
                         report["messages_written"] += n
                         report["resources_written"] += r
-                    except ERRORS as e:
-                        db.execute("rollback to one")
-                        report["errors"][sid] = type(e).__name__
-                    db.execute("release one")
+                except ERRORS as e:
+                    report["errors"][sid] = type(e).__name__
+            with db:
+                db.execute("begin immediate")
                 if skipped:
                     report["errors"]["metadata"] = "unreadable"
-                for sid in old:
-                    remove(db, sid)
-                report["removed"] = len(old)
+                removed = 0
+                for sid, (old_rev, _) in old.items():
+                    current = db.execute(
+                        "select revision from sessions where id=?", (sid,)
+                    ).fetchone()
+                    if current and current[0] == old_rev:
+                        remove(db, sid)
+                        removed += 1
+                report["removed"] = removed
                 report["seconds"] = round(time.monotonic() - start, 3)
                 db.execute(
                     "insert or replace into scans values(?,?,?)",

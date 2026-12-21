@@ -60,6 +60,21 @@ class ForkTest(unittest.TestCase):
         self.assertEqual(rows, {"a": [1], "b": [2]})
         self.assertEqual(complete, {"a"})
 
+    def test_search_stops_at_max_pages_and_marks_incomplete(self):
+        from mypeople.codex_fork import MAX_SEARCH_PAGES
+
+        self.c.serial = 0
+        self.c.send = Mock()
+        self.c.get.side_effect = [
+            {"id": i, "result": {"data": [i], "nextCursor": f"c{i}"}}
+            for i in range(1, MAX_SEARCH_PAGES + 3)
+        ]
+        stats = {"a": {"pages": []}}
+        rows, complete = self.c.search_many(["a"], stats)
+        self.assertEqual(len(rows["a"]), MAX_SEARCH_PAGES)
+        self.assertEqual(len(stats["a"]["pages"]), MAX_SEARCH_PAGES)
+        self.assertEqual(complete, set())
+
     def setUp(self):
         self.c = Codex.__new__(Codex)
         self.c.folder = "/tmp"

@@ -25,7 +25,7 @@ from .dialogue import (
     Result,
     remaining,
 )
-from .engines import RUNTIMES, AgentRuntime, launcher
+from .engines import RUNTIMES, AgentRuntime, classify_codex_error, launcher
 from .proxy import agent_env
 from .reply_policy import codex_path
 
@@ -521,6 +521,33 @@ def agy_output(exe, output, previous, folder):
     return results
 
 
+def codex_failure(stdout, stderr):
+    messages = []
+    for line in (stdout or b"").splitlines():
+        if not line.startswith(b"{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "turn.failed":
+            err = event.get("error")
+            if isinstance(err, dict):
+                messages.append(str(err.get("message") or err))
+            elif err is not None:
+                messages.append(str(err))
+        elif kind == "error" and event.get("message") is not None:
+            messages.append(str(event["message"]))
+    return (
+        classify_codex_error("\n".join(messages))
+        or classify_codex_error((stderr or b"").decode("utf8", "replace"))
+        or "cli_exit"
+    )
+
+
 def claude_output(output):
     limited = False
     for line in output.splitlines():
@@ -636,6 +663,8 @@ def run_agy(cmd, *, cwd, input, env, timeout):
     # AGY redirects stderr and can block on interactive login after a network error.
     with tempfile.TemporaryDirectory(dir=cwd) as tmp:
         log = Path(tmp) / "agy.log"
+        log_offset = 0
+        tail = b""
         end = time.monotonic() + timeout
         with subprocess.Popen(
             [*cmd, "--log-file", str(log)],
@@ -657,13 +686,20 @@ def run_agy(cmd, *, cwd, input, env, timeout):
                         input = None
                         if time.monotonic() >= end:
                             raise
-                        if (
-                            log.is_file()
-                            and b"triggering interactive OAuth" in log.read_bytes()
-                        ):
-                            proc.kill()
-                            stdout, stderr = proc.communicate()
-                            break
+                        if log.is_file():
+                            if log.stat().st_size < log_offset:
+                                log_offset = 0
+                                tail = b""
+                            with log.open("rb") as stream:
+                                stream.seek(log_offset)
+                                chunk = stream.read()
+                            log_offset += len(chunk)
+                            combined = tail + chunk
+                            if b"triggering interactive OAuth" in combined:
+                                proc.kill()
+                                stdout, stderr = proc.communicate()
+                                break
+                            tail = combined[-64:]
             except BaseException:
                 proc.kill()
                 proc.communicate()
@@ -780,6 +816,8 @@ def generate(engine, folder, prompt, timeout, snapshot, picture):
             raise ValueError("cli_exit" if result.returncode else "cli_empty")
         return answer
     if result.returncode:
+        if engine["kind"] == "codex":
+            raise ValueError(codex_failure(result.stdout, result.stderr or b""))
         if engine["kind"] == "dsh" and b"MISSING_CREDENTIAL" in (result.stderr or b""):
             raise ValueError("authentication")
         if engine["kind"] == "agy" and (

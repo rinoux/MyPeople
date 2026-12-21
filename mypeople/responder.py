@@ -23,6 +23,7 @@ from .dialogue import (
     direct_channel,
     valid_message,
 )
+from .inbox import connect as connect_inbox
 from .index import SOURCES, connect, sync
 from .investigation import InvestigationManager, investigate, outside_scope
 from .onboard import write
@@ -56,7 +57,7 @@ def process(client, db, config):
     lost = threading.Event()
 
     def renew():
-        with closing(sqlite3.connect(path, timeout=10)) as conn:
+        with closing(connect_inbox(path)) as conn:
             while not stop.wait(10):
                 try:
                     with conn:
@@ -373,11 +374,18 @@ def process(client, db, config):
     return True
 
 
-def refresh(path):
+REFRESH_INTERVAL = 300
+
+
+def refresh(path, stop=None):
     config = path.with_suffix(".auto.json")
     home = Path.home()
     while True:
-        time.sleep(60)
+        if stop is not None:
+            if stop.wait(REFRESH_INTERVAL):
+                return
+        else:
+            time.sleep(REFRESH_INTERVAL)
         try:
             settings = json.loads(config.read_text())
             policies = [
@@ -405,7 +413,7 @@ def refresh(path):
                 due = [k for k in lib.sources if (lib.path, k) not in visited]
                 if not due:
                     continue
-                with closing(connect(lib.path)) as db:
+                with closing(connect(lib.path)) as db, lib.workspace_cache():
                     reports = sync(db, home, due, lib.allows_workspace)
                 for source, r in reports.items():
                     visited.add((lib.path, source))
@@ -437,7 +445,7 @@ def run(client, path, wake, stop):
     threading.Thread(
         target=manager.reap, args=(path.with_suffix(".auto.json"),), daemon=True
     ).start()
-    threading.Thread(target=refresh, args=(path,), daemon=True).start()
+    threading.Thread(target=refresh, args=(path, stop), daemon=True).start()
     second = threading.Thread(
         target=worker, args=(client, path, wake, stop), daemon=True
     )
@@ -453,7 +461,7 @@ def run(client, path, wake, stop):
 
 def worker(client, path, wake, stop, maintenance=False):
     config = path.with_suffix(".auto.json")
-    with closing(sqlite3.connect(path, timeout=20)) as db:
+    with closing(connect_inbox(path)) as db:
         next_cleanup = time.monotonic() + DAY
         while not stop.is_set():
             try:

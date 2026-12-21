@@ -14,7 +14,9 @@ from .dialogue import remaining
 from .engines import launcher
 from .index import identity
 from .proxy import agent_env
-from .sources import SOURCES, readonly
+from .sources import SOURCES, agy, claude, codex, dsh, orca, readonly, workbuddy
+
+ORCA_MAX_PAGES = 5
 
 ERRORS = (
     OSError,
@@ -75,6 +77,7 @@ def orca_matches(lib, term):
     hits = set()
     cursors = set()
     cursor = None
+    pages = 0
     while True:
         try:
             page = json.loads(
@@ -90,6 +93,7 @@ def orca_matches(lib, term):
                 lib.orca_unavailable = True
                 break
             page = page["result"]
+            pages += 1
         except subprocess.CalledProcessError as exc:
             for data in (exc.output, exc.stderr):
                 try:
@@ -112,6 +116,9 @@ def orca_matches(lib, term):
         cursor = page.get("nextCursor")
         if not cursor or cursor in cursors:
             break
+        if pages >= ORCA_MAX_PAGES:
+            lib.native_incomplete.add("orca")
+            break
         cursors.add(cursor)
     if not hits:
         return {}
@@ -119,13 +126,25 @@ def orca_matches(lib, term):
     for kind, key in hits:
         if kind in lib.sources:
             grouped.setdefault(kind, set()).add(key)
-    with readonly(path) as db:
-        for sid, record in db.execute(
-            "select session_id,record_json from agent_session_records"
-        ):
-            key = binding(record)
-            if (key and key[0] in lib.sources and key in hits) or ("orca", sid) in hits:
-                grouped.setdefault("orca", set()).add(sid)
+    external_keys = sorted({key for kind, key in hits if kind != "orca"})
+    if external_keys:
+        with readonly(path) as db:
+            if all(
+                k.isascii() and '"' not in k and "\\" not in k for k in external_keys
+            ):
+                rows = db.execute(
+                    """select session_id,record_json from agent_session_records
+                    where exists(select 1 from json_each(?) where instr(record_json,value)>0)""",
+                    (json.dumps(external_keys),),
+                )
+            else:
+                rows = db.execute(
+                    "select session_id,record_json from agent_session_records"
+                )
+            for sid, record in rows:
+                key = binding(record)
+                if key and key[0] in lib.sources and key in hits:
+                    grouped.setdefault("orca", set()).add(sid)
     return grouped
 
 
@@ -186,7 +205,7 @@ def matches_many(lib, kind, queries):
     if kind not in lib.sources:
         return hits
     targets = {}
-    for term, orca in queries.items():
+    for term, orca_hits in queries.items():
         if not term:
             continue
         try:
@@ -195,8 +214,8 @@ def matches_many(lib, kind, queries):
             lib.native_incomplete.add(kind)
             continue
         route = {"workbuddy": "titles", "agy": "fts", "dsh": "fts"}.get(kind)
-        if not ids and orca:
-            ids = orca.get(kind, set())
+        if not ids and orca_hits:
+            ids = orca_hits.get(kind, set())
             route = "orca search"
         for key in ids:
             targets.setdefault(key, []).append((term, term.casefold(), route))
@@ -215,58 +234,100 @@ def matches_many(lib, kind, queries):
     if kind == "orca":
         selection = {"ids": set(targets)}
     try:
-        for s in SOURCES[kind](lib.home, **selection):
-            terms = targets.get(key_id(kind, s.key))
-            if not terms or not lib.allows_workspace(s.workspace):
-                continue
-            try:
-                # Verify all keywords in one pass over the visible transcript.
-                seq = 0
-                best = {}
-                sid = identity(kind, s.key)
-                title = s.title.casefold()
-                for role, at, body in s.events():
-                    if role not in ("user", "assistant") or not body.strip():
-                        continue
-                    seq += 1
-                    folded = body.casefold()
-                    for term, needle, route in terms:
-                        pos = folded.find(needle)
-                        if pos >= 0 or (term not in best and needle in title):
-                            best[term] = {
-                                "id": sid,
-                                "source": kind,
-                                "seq": seq,
-                                "at": at,
-                                "role": role,
-                                "title": s.title,
-                                "excerpt": body[max(0, pos - 90) : pos + 230],
-                                "provider": route,
-                                "updated": s.updated,
-                            }
-            except ERRORS:
-                lib.native_incomplete.add(kind)
-                continue
-            for term, hit in best.items():
-                if files:
-                    hit["_session"] = s
-                elif kind == "orca":
-                    hit["_session"] = s.key
-                hits[term].append(hit)
+        with lib.workspace_cache():
+            for s in SOURCES[kind](lib.home, **selection):
+                terms = targets.get(key_id(kind, s.key))
+                if not terms or not lib.allows_workspace(s.workspace):
+                    continue
+                try:
+                    # Verify all keywords in one pass over the visible transcript.
+                    seq = 0
+                    best = {}
+                    sid = identity(kind, s.key)
+                    title = s.title.casefold()
+                    for role, at, body in s.events():
+                        if role not in ("user", "assistant") or not body.strip():
+                            continue
+                        seq += 1
+                        folded = body.casefold()
+                        for term, needle, route in terms:
+                            pos = folded.find(needle)
+                            if pos >= 0 or (term not in best and needle in title):
+                                best[term] = {
+                                    "id": sid,
+                                    "source": kind,
+                                    "seq": seq,
+                                    "at": at,
+                                    "role": role,
+                                    "title": s.title,
+                                    "excerpt": body[max(0, pos - 90) : pos + 230],
+                                    "provider": route,
+                                    "updated": s.updated,
+                                }
+                except ERRORS:
+                    lib.native_incomplete.add(kind)
+                    continue
+                if best:
+                    lib.session_keys[sid] = s.key
+                for term, hit in best.items():
+                    if files:
+                        hit["_session"] = s
+                    elif kind == "orca":
+                        hit["_session"] = s.key
+                    hits[term].append(hit)
     except ERRORS:
         lib.native_incomplete.add(kind)
     return hits
+
+
+def _iter_source(lib, kind, *, exact=None, ids=None):
+    reader = SOURCES[kind]
+    if exact is not None and reader in (agy, workbuddy, dsh, claude):
+        return reader(lib.home, exact=exact)
+    if ids is not None:
+        if reader in (agy, workbuddy, dsh, claude):
+            return reader(lib.home, ids=ids, cache=lib.session_paths)
+        if reader in (orca, codex):
+            return reader(lib.home, ids=ids)
+    return reader(lib.home)
+
+
+def _lookup_key(lib, sid):
+    key = lib.session_keys.get(sid)
+    if key:
+        return key
+    if lib.path.is_file():
+        try:
+            with readonly(lib.path) as db:
+                row = db.execute(
+                    "select source_key from sessions where id=?", (sid,)
+                ).fetchone()
+                if row and row[0]:
+                    return row[0]
+        except sqlite3.Error:
+            pass
+    return None
 
 
 def resolve(lib, sid, engine):
     kind = sid.split("-", 1)[0]
     if kind not in lib.sources or kind not in (engine["kind"], "orca"):
         return None
-    for session in SOURCES[kind](lib.home):
+    key = _lookup_key(lib, sid)
+    if key:
+        candidates = (
+            _iter_source(lib, kind, exact=key)
+            if kind in ("agy", "workbuddy", "dsh", "claude")
+            else _iter_source(lib, kind, ids={key})
+        )
+    else:
+        candidates = SOURCES[kind](lib.home)
+    for session in candidates:
         if identity(kind, session.key) != sid:
             continue
         if not lib.allows_workspace(session.workspace):
             return None
+        lib.session_keys[sid] = session.key
         if kind == "orca":
             with readonly(orca_db(lib.home)) as db:
                 row = db.execute(
@@ -280,7 +341,7 @@ def resolve(lib, sid, engine):
                 or target[0] not in lib.sources
             ):
                 return None
-            for origin in SOURCES[target[0]](lib.home):
+            for origin in _iter_source(lib, target[0], ids={target[1]}):
                 if key_id(target[0], origin.key) == target[1] and lib.allows_workspace(
                     origin.workspace
                 ):

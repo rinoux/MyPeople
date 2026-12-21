@@ -301,6 +301,49 @@ class WorkBuddyRuntime(AgentRuntime):
         ]
 
 
+_CODEX_AUTH_RE = re.compile(
+    r"(?i)\b(?:insufficient_quota|quota exceeded|payment required|invalid api key|incorrect api key|unauthorized|authentication|not logged in|login required|please log in)\b"
+    r"|\b(?:http|status(?:\s+code)?|error)\D{0,8}402\b"
+)
+_CODEX_RATE_RE = re.compile(
+    r"(?i)\b(?:rate[_ ]?limit|too many requests|usage limit)\b"
+    r"|\b(?:http|status(?:\s+code)?|error)\D{0,8}429\b"
+)
+_CODEX_CONFIG_RE = re.compile(
+    r"(?i)\b(?:model_not_found|unknown model|unsupported model)\b"
+    r"|\bmodel\b[^\n]{0,40}\bdoes not exist\b"
+)
+
+
+def classify_codex_error(text):
+    value = text or ""
+    low = value.lower()
+    if (
+        "not supported when using codex with a chatgpt account" in low
+        or _CODEX_AUTH_RE.search(value)
+        or (
+            "subscription" in low
+            and any(
+                word in low
+                for word in (
+                    "expired",
+                    "required",
+                    "inactive",
+                    "upgrade",
+                    "not included",
+                    "not active",
+                )
+            )
+        )
+    ):
+        return "authentication"
+    if _CODEX_RATE_RE.search(value):
+        return "rate_limit"
+    if _CODEX_CONFIG_RE.search(value):
+        return "configuration"
+    return None
+
+
 def codex_restrictions():
     # Keep provider and model settings, but never start user-configured MCP servers.
     root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")

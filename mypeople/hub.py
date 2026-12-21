@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import sqlite3
@@ -150,37 +151,55 @@ def request_digest(sender, key):
 def prune(path):
     """Drop whole threads and return the earliest possible next expiry."""
     now = int(time.time())
-    with closing(connect(path)) as db, db:
-        db.execute("begin immediate")
-        # The last progress report keeps ongoing work alive. An abandoned
-        # investigation cannot still be running after seven silent days.
-        db.execute("""
-            create temp table activity as
-            select m.thread, max(max(m.created,coalesce(e.created,0))) as latest
-            from messages m left join events e on e.mid=m.id group by m.thread
-        """)
-        db.execute("create temp table expired(mid integer primary key)")
-        db.execute(
+    cutoff = now - KEEP_SECONDS
+    with closing(connect(path)) as db:
+        check = db.execute(
             """
-            insert into expired select id from messages
-            where thread in (select thread from activity where latest<=?)
-        """,
-            (now - KEEP_SECONDS,),
-        )
-        if db.execute("select 1 from expired limit 1").fetchone():
-            db.create_function("request_digest", 2, request_digest)
+            with activity as (
+                select m.thread, max(max(m.created,coalesce(e.created,0))) as latest
+                from messages m left join events e on e.mid=m.id group by m.thread
+            )
+            select
+                exists(select 1 from activity where latest<=?) as has_expired,
+                (select min(latest) from activity where latest>?) as oldest
+            """,
+            (cutoff, cutoff),
+        ).fetchone()
+        if not check["has_expired"]:
+            return (
+                check["oldest"] if check["oldest"] is not None else now
+            ) + KEEP_SECONDS
+        with db:
+            db.execute("begin immediate")
+            # The last progress report keeps ongoing work alive. An abandoned
+            # investigation cannot still be running after seven silent days.
             db.execute("""
-                insert or ignore into retired_requests
-                select request_digest(sender,request_id) from messages where id in expired
+                create temp table activity as
+                select m.thread, max(max(m.created,coalesce(e.created,0))) as latest
+                from messages m left join events e on e.mid=m.id group by m.thread
             """)
-            db.execute("delete from events where mid in expired")
-            db.execute("delete from dialogue where mid in expired")
-            # images.mid cascades with the parent message.
-            db.execute("delete from messages where id in expired")
-        oldest = db.execute(
-            "select min(latest) from activity where latest>?", (now - KEEP_SECONDS,)
-        ).fetchone()[0]
-        return (oldest if oldest is not None else now) + KEEP_SECONDS
+            db.execute("create temp table expired(mid integer primary key)")
+            db.execute(
+                """
+                insert into expired select id from messages
+                where thread in (select thread from activity where latest<=?)
+            """,
+                (cutoff,),
+            )
+            if db.execute("select 1 from expired limit 1").fetchone():
+                db.create_function("request_digest", 2, request_digest)
+                db.execute("""
+                    insert or ignore into retired_requests
+                    select request_digest(sender,request_id) from messages where id in expired
+                """)
+                db.execute("delete from events where mid in expired")
+                db.execute("delete from dialogue where mid in expired")
+                # images.mid cascades with the parent message.
+                db.execute("delete from messages where id in expired")
+            oldest = db.execute(
+                "select min(latest) from activity where latest>?", (cutoff,)
+            ).fetchone()[0]
+            return (oldest if oldest is not None else now) + KEEP_SECONDS
 
 
 def digest(token):
@@ -776,6 +795,24 @@ def snapshot(path, me, thread, mid):
         )
 
 
+def authenticate(path, token):
+    with closing(connect(path)) as db:
+        row = db.execute(
+            "select handle from users where digest=?", (digest(token),)
+        ).fetchone()
+        return row[0] if row else None
+
+
+def channel_members(path, channel):
+    with closing(connect(path)) as db:
+        return {
+            r[0]
+            for r in db.execute(
+                "select handle from members where channel=?", (channel,)
+            )
+        }
+
+
 def dispatch(path, token, data, image_peers=None):
     with closing(connect(path)) as db, db:
         if data.get("action") == "register":
@@ -1141,10 +1178,9 @@ def app(path):
         if ws.headers.get("origin") or not auth.startswith("Bearer "):
             return await ws.close(code=1008)
         token = auth[7:]
-        account = await run_in_threadpool(dispatch, path, token, {"action": "contacts"})
-        if account.status_code != 200:
+        me = await run_in_threadpool(authenticate, path, token)
+        if not me:
             return await ws.close(code=1008)
-        me = json.loads(account.body)["me"]
         await ws.accept()
 
         async def receive():
@@ -1255,24 +1291,28 @@ def app(path):
                             notify(msg["thread"])
                         after = msg["id"]
                     if not page["more"]:
-                        async with asyncio.TaskGroup() as group:
-                            incoming = group.create_task(ws.receive())
-                            notified = group.create_task(event.wait())
-                            done, pending = await asyncio.wait(
-                                (incoming, notified),
-                                timeout=20,
-                                return_when=asyncio.FIRST_COMPLETED,
-                            )
-                            for task in pending:
-                                task.cancel()
-                        if incoming in done:
-                            if incoming.result()["type"] == "websocket.disconnect":
-                                return
-                            raise ValueError
-                        if not done:
+                        while True:
+                            async with asyncio.TaskGroup() as group:
+                                incoming = group.create_task(ws.receive())
+                                notified = group.create_task(event.wait())
+                                done, pending = await asyncio.wait(
+                                    (incoming, notified),
+                                    timeout=20,
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                for task in pending:
+                                    task.cancel()
+                            if incoming in done:
+                                if incoming.result()["type"] == "websocket.disconnect":
+                                    return
+                                raise ValueError
+                            if notified in done:
+                                break
                             await ws.send_json({"type": "ping"})
                             if await receive() != {"type": "pong"}:
                                 raise ValueError
+                            if await run_in_threadpool(authenticate, path, token) != me:
+                                return await ws.close(code=1008)
             finally:
                 del listeners[me][event]
                 if not listeners[me]:
@@ -1305,9 +1345,25 @@ def app(path):
             data.get("action") in ("notify_update", "set_update_policy")
             and result.status_code == 200
         ):
-            for events in listeners.values():
-                for event in events:
+            if data.get("action") == "notify_update" and data.get("channel"):
+                scoped = await run_in_threadpool(
+                    channel_members, path, data["channel"]
+                )
+                targets = [
+                    event for h in scoped for event in listeners.get(h, ())
+                ]
+            else:
+                targets = [
+                    event for events in listeners.values() for event in events
+                ]
+            if len(targets) <= 10:
+                for event in targets:
                     event.set()
+            else:
+                loop = asyncio.get_running_loop()
+                spread = min(5.0, len(targets) * 0.05)
+                for event in targets:
+                    loop.call_later(random.uniform(0, spread), event.set)
         if data.get("action") == "contacts" and result.status_code == 200:
             account = json.loads(result.body)
             account["dialogue"] = 1
