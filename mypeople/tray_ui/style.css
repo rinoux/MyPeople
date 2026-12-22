@@ -394,6 +394,7 @@ body,
   display: none !important;
 }
 #duty,
+#sent,
 #members {
   display: flex;
   flex: 1;
@@ -503,4 +504,66 @@ button:focus-visible {
   text-align: center;
   font-size: 13px;
   color: var(--muted);
+}
+.tag {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.tag.inform {
+  color: var(--accent);
+  background: #4ad9c424;
+}
+.tag.ask {
+  color: var(--violet);
+  background: #a89aff24;
+}
+.unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.item.unread,
+.item.unread + .actions {
+  background: #4ad9c40d;
+}
+.item:has(+ .actions) {
+  border-bottom: 0;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 10px;
+  padding: 0 9px 11px 47px;
+  border-bottom: 1px solid var(--rule);
+}
+.act {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--rule);
+}
+.act:hover {
+  background: var(--active);
+}
+.act.primary {
+  color: var(--accent);
+  border-color: #4ad9c466;
+}
+.act.primary:hover {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.win .act.primary:hover {
+  color: #102030;
 }

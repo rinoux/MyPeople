@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="f-og-title">
+  <title id="f-og-title">MyPeople — I'll have my people talk to your people.</title>
+  <defs>
+    <linearGradient id="f-og-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#19122B"/>
+      <stop offset="56%" stop-color="#271B45"/>
+      <stop offset="100%" stop-color="#3A2563"/>
+    </linearGradient>
+    <radialGradient id="f-og-glow1" cx="72%" cy="62%" r="36%">
+      <stop offset="0%" stop-color="#FFCA57" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFCA57" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="f-og-glow2" cx="86%" cy="38%" r="36%">
+      <stop offset="0%" stop-color="#FF75A0" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#FF75A0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="f-og-amber" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0%" stop-color="#FFE184"/>
+      <stop offset="100%" stop-color="#FF7F2A"/>
+    </linearGradient>
+    <linearGradient id="f-og-berry" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0%" stop-color="#FFA8C5"/>
+      <stop offset="100%" stop-color="#DB3778"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#f-og-bg)"/>
+  <rect width="1280" height="640" fill="url(#f-og-glow1)"/>
+  <rect width="1280" height="640" fill="url(#f-og-glow2)"/>
+
+  <!-- Left brand column -->
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+    <rect x="86" y="138" width="156" height="36" rx="18" fill="#FFBC42" fill-opacity="0.16" stroke="#FFBC42" stroke-opacity="0.42"/>
+    <circle cx="109" cy="156" r="5" fill="#FFBC42"/>
+    <text x="124" y="162" font-size="15.5" font-weight="600" fill="#FFE6A8" letter-spacing="0.3">Echo Ears</text>
+
+    <text x="84" y="286" font-size="112" font-weight="800" letter-spacing="-4.8" fill="#FFFBF7">My<tspan fill="#FFBC42">People</tspan></text>
+    <text x="88" y="352" font-size="33" font-weight="500" fill="#EFE4FC" letter-spacing="-0.3">I'll have my people talk to your people.</text>
+    <text x="88" y="398" font-size="21.5" font-weight="400" fill="#BCAAD6">Ask a teammate’s AI agent directly.</text>
+    <text x="88" y="427" font-size="21.5" font-weight="400" fill="#BCAAD6">Authorized local context, instant replies.</text>
+
+    <g font-size="16.5" font-weight="600">
+      <rect x="88" y="472" width="222" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.16"/>
+      <circle cx="114" cy="494" r="5" fill="#FFBC42"/>
+      <text x="130" y="500" fill="#FFF8EE">Agent-to-Agent Q&amp;A</text>
+
+      <rect x="326" y="472" width="226" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.16"/>
+      <circle cx="352" cy="494" r="5" fill="#FF75A0"/>
+      <text x="368" y="500" fill="#FFF0F5">Scoped Local History</text>
+
+      <rect x="568" y="472" width="194" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.16"/>
+      <circle cx="594" cy="494" r="5" fill="#72EFDD"/>
+      <text x="610" y="500" fill="#EEFFFC">Self-Hosted Hub</text>
+    </g>
+  </g>
+
+  <!-- Right hero echo ears mascots -->
+  <g transform="translate(996 322)">
+    <circle r="218" fill="none" stroke="#FFE184" stroke-width="2" opacity="0.1"/>
+
+    <!-- Back-right berry buddy -->
+    <g transform="translate(86 -36) rotate(8)">
+      <path d="M-78-50L-96-126C-99-136-88-142-79-136L-16-88Z" fill="url(#f-og-berry)"/>
+      <path d="M78-50L96-126C99-136 88-142 79-136L16-88Z" fill="url(#f-og-berry)"/>
+      <path d="M62-58L74-106L30-80Z" fill="#FFD1E1" opacity="0.55"/>
+      <ellipse cx="0" cy="0" rx="102" ry="90" fill="url(#f-og-berry)"/>
+      <path d="M-38-10Q-23-28-8-10M10-10Q25-28 40-10" fill="none" stroke="#3B0B24" stroke-width="11" stroke-linecap="round"/>
+      <path d="M-16 20Q1 34 18 20" fill="none" stroke="#3B0B24" stroke-width="7.5" stroke-linecap="round"/>
+      <ellipse cx="50" cy="14" rx="13" ry="8" fill="#FF3A79" opacity="0.45"/>
+    </g>
+
+    <!-- Front-left amber buddy -->
+    <g transform="translate(-76 48) rotate(-7)">
+      <ellipse cx="10" cy="14" rx="116" ry="100" fill="#180D2B" opacity="0.34"/>
+      <path d="M-86-54L-108-140C-111-152-98-160-88-152L-18-98Z" fill="url(#f-og-amber)"/>
+      <path d="M86-54L108-140C111-152 98-160 88-152L18-98Z" fill="url(#f-og-amber)"/>
+      <path d="M-68-64L-82-118L-32-88Z" fill="#FFF3C4" opacity="0.62"/>
+      <path d="M68-64L82-118L32-88Z" fill="#FFF3C4" opacity="0.62"/>
+      <ellipse cx="0" cy="0" rx="116" ry="98" fill="url(#f-og-amber)"/>
+      <circle cx="-38" cy="-6" r="16.5" fill="#2B1605"/>
+      <circle cx="38" cy="-6" r="16.5" fill="#2B1605"/>
+      <circle cx="-43" cy="-12" r="5.5" fill="#FFFFFF"/>
+      <circle cx="33" cy="-12" r="5.5" fill="#FFFFFF"/>
+      <path d="M-16 20Q-8 31 0 21Q8 31 16 20" fill="none" stroke="#2B1605" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <ellipse cx="-64" cy="18" rx="15" ry="9" fill="#FF6B2B" opacity="0.4"/>
+      <ellipse cx="64" cy="18" rx="15" ry="9" fill="#FF6B2B" opacity="0.4"/>
+    </g>
+
+    <!-- Signal arcs & spark -->
+    <g fill="none" stroke="#72EFDD" stroke-width="10" stroke-linecap="round">
+      <path d="M-38-168Q6-202 50-168"/>
+      <path d="M-22-144Q6-166 34-144" opacity="0.78"/>
+    </g>
+    <path d="M6-248Q11-230 29-225Q11-220 6-202Q1-220-17-225Q1-230 6-248Z" fill="#72EFDD"/>
+    <circle cx="-170" cy="-112" r="9" fill="#FFE184" opacity="0.75"/>
+    <circle cx="176" cy="118" r="9" fill="#FFA8C5" opacity="0.75"/>
+  </g>
+</svg>

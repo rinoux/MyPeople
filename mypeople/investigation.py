@@ -283,7 +283,7 @@ CREDENTIAL = re.compile(
 )
 
 
-def outside_scope(text):
+def has_sensitive(text):
     # Check references as data. Preserve the original question for the investigator.
     for match in LINK.finditer(text):
         try:
@@ -297,11 +297,11 @@ def outside_scope(text):
         except ValueError:
             return True
     inspected = LINK.sub(lambda m: unquote(m[0].split("://", 1)[1]), text)
-    return bool(
-        private(inspected)
-        or SENSITIVE.search(inspected)
-        or requests_write(URL_ASCII.sub(" ", text))
-    )
+    return bool(private(inspected) or SENSITIVE.search(inspected))
+
+
+def outside_scope(text):
+    return bool(has_sensitive(text) or requests_write(URL_ASCII.sub(" ", text)))
 
 
 def investigate(

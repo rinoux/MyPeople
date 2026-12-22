@@ -35,6 +35,8 @@ with TemporaryDirectory(dir=target.parent) as tmp:
             root / "mypeople/tray_ui/index.html",
             root / "mypeople/tray_ui/panel.js",
             root / "mypeople/tray_ui/style.css",
+            *sorted((root / "mypeople/tray_ui/icons").glob("*.png")),
+            *sorted((root / "mypeople/tray_ui/icons").glob("*.ico")),
             root / "mypeople/workbuddy.mjs",
             *sorted((root / "mypeople/workbuddian").glob("*.mjs")),
             root / "mypeople/workbuddian/LICENSE",

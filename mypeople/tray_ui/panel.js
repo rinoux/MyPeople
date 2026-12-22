@@ -4,7 +4,9 @@ const tabs = document.querySelectorAll(".tabs button"),
 const memberList = $("#members .scroll"),
   rows = $("#rows"),
   list = $("#duty .scroll"),
-  records = $("#records");
+  records = $("#records"),
+  sentList = $("#sent .scroll"),
+  sentRecords = $("#sent-records");
 const channel = $("select"),
   query = $("input"),
   filter = $(".filter");
@@ -23,6 +25,7 @@ const node = (tag, cls = "", text = "") => {
 };
 const current = {
   threads: [],
+  sent: [],
   mode: "全部通知",
   contacts: [],
   channels: [],
@@ -30,7 +33,9 @@ const current = {
   engine: "",
 };
 let expanded = null,
+  expandedSent = null,
   openGroups = new Set(),
+  openSentGroups = new Set(),
   only = false,
   shown = [],
   stale = false,
@@ -49,7 +54,7 @@ const duration = (seconds) =>
 const turnSeconds = (t) =>
   Math.max(0, t.events.at(-1)[0] - (t.started ?? t.events[0][0]));
 const elapsed = () =>
-  list
+  document
     .querySelectorAll("[data-start]")
     .forEach(
       (el) =>
@@ -65,7 +70,77 @@ function avatar(name, id) {
     Array.from(name)[0],
   );
 }
-function detail(turns) {
+const SENT_FAIL_STATES = new Set(["failed", "declined", "skipped"]);
+const SENT_OK_STATES = new Set(["answered", "clarified"]);
+function copyText(text, btn) {
+  const show = (ok) => {
+    const prev = btn.textContent;
+    btn.textContent = ok ? "已复制" : "复制失败";
+    btn.disabled = true;
+    setTimeout(() => {
+      btn.textContent = prev;
+      btn.disabled = false;
+    }, 1500);
+  };
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => show(true))
+      .catch(() => show(false));
+    return;
+  }
+  show(fallbackCopy(text));
+}
+function fallbackCopy(text) {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.focus();
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {}
+  area.remove();
+  return ok;
+}
+function makeTag(kind) {
+  const isInform = kind === "inform";
+  return node("span", "tag " + (isInform ? "inform" : "ask"), isInform ? "告知" : "提问");
+}
+function makeAction(label, cls, handler) {
+  const btn = node("button", "act" + (cls ? " " + cls : ""), label);
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    handler(btn);
+  };
+  return btn;
+}
+function buildActions(turns, outgoing = false) {
+  const last = turns.at(-1);
+  const actions = node("div", "actions");
+  if (!outgoing && last.kind === "inform") {
+    actions.append(makeAction("复制内容", "", (b) => copyText(last.question, b)));
+    if (last.unread)
+      actions.append(makeAction("标记已读", "primary", () => send("read:" + last.id)));
+  } else if (outgoing && last.kind === "inform") {
+    actions.append(makeAction("复制内容", "", (b) => copyText(last.question, b)));
+  } else if (last.reply) {
+    actions.append(makeAction("复制答复", "", (b) => copyText(last.reply, b)));
+    if (outgoing && SENT_OK_STATES.has(last.state)) {
+      const name = names.get(last.recipient) || last.recipient;
+      const snippet = last.reply.replace(/\s+/g, " ").slice(0, 60);
+      const prompt = "继续追问 " + name + "（刚才回复：" + snippet + (last.reply.length > 60 ? "…" : "") + "）：";
+      actions.append(makeAction("复制续问", "primary", (b) => copyText(prompt, b)));
+    }
+  } else {
+    actions.append(makeAction("复制内容", "", (b) => copyText(last.question, b)));
+  }
+  return actions.childElementCount ? actions : null;
+}
+function detail(turns, outgoing = false) {
   const box = node("div", "detail");
   for (const t of turns) {
     if (turns.length > 1)
@@ -83,12 +158,22 @@ function detail(turns) {
         node(
           "small",
           "ok",
-          turns.length > 1 ? "自动答复 · 用时 " + duration(turnSeconds(t)) : "自动答复",
+          turns.length > 1
+            ? (outgoing ? "对方答复" : "自动答复") + " · 用时 " + duration(turnSeconds(t))
+            : outgoing ? "对方答复" : "自动答复",
         ),
         node("div", "", t.reply),
       );
   }
   return box;
+}
+function formatClock(at) {
+  const date = new Date(at * 1000);
+  return (
+    (date.toDateString() === new Date().toDateString()
+      ? ""
+      : date.getMonth() + 1 + "/" + date.getDate() + " ") + time(at)
+  );
 }
 function duty() {
   const pos = list.scrollTop;
@@ -96,23 +181,26 @@ function duty() {
   const threads = [...current.threads].sort(
     (a, b) => b.at(-1).id - a.at(-1).id,
   );
-  const active = threads.filter((t) => !t.at(-1).done),
-    finished = threads.filter((t) => t.at(-1).done).slice(0, 100),
+  const unreadInforms = threads.filter((t) => t.at(-1).kind === "inform" && t.at(-1).unread),
+    active = threads.filter((t) => !t.at(-1).done),
+    finished = threads.filter((t) => t.at(-1).done && !(t.at(-1).kind === "inform" && t.at(-1).unread)).slice(0, 100),
     failed = finished.filter((t) => t.at(-1).state === "failed"),
     completed = finished.filter((t) => t.at(-1).state !== "failed");
-  $(".tabs em").textContent = active.length || "";
-  for (const [group, title] of [[active, "处理中"], [failed, "失败"], [completed, "已完成"]]) {
-    if (!group.length && group !== active) continue;
-    const toggle = group !== active;
+  tabs[0].querySelector("em").textContent = active.length + unreadInforms.length || "";
+  const sections = [];
+  if (unreadInforms.length) sections.push([unreadInforms, "待阅告知", "unread"]);
+  sections.push([active, "处理中", "active"], [failed, "失败", "failed"], [completed, "已完成", "completed"]);
+  for (const [group, title, key] of sections) {
+    if (!group.length && key !== "active") continue;
+    const toggle = key === "failed" || key === "completed";
     const heading = node(toggle ? "button" : "div", "line", title + " · " + group.length);
     frag.append(heading);
-    if (group === active) {
+    if (key === "active") {
       if (active.length) heading.append(node("span", "push", "已用时"));
       else frag.append(node("div", "idle", "暂无进行中的调查"));
     }
-    if (group === failed) heading.classList.add("err");
+    if (key === "failed") heading.classList.add("err");
     if (toggle) {
-      const key = group === failed ? "failed" : "completed";
       const open = openGroups.has(key);
       heading.classList.add("summary", key);
       heading.setAttribute("aria-expanded", open);
@@ -129,20 +217,16 @@ function duty() {
       const t = turns.at(-1),
         id = turns[0].id,
         name = names.get(t.sender) || t.sender;
-      const item = node("button", "item"),
+      const item = node("button", "item" + (t.unread ? " unread" : "")),
         row = node("div", "row"),
         clock = node("small", "push");
-      if (t.done) {
-        const at = t.events.at(-1)[0],
-          date = new Date(at * 1000);
-        clock.textContent =
-          (date.toDateString() === new Date().toDateString()
-            ? ""
-            : date.getMonth() + 1 + "/" + date.getDate() + " ") + time(at);
-      } else clock.dataset.start = t.started ?? t.events[0][0];
+      if (t.done) clock.textContent = formatClock(t.events.at(-1)[0]);
+      else clock.dataset.start = t.started ?? t.events[0][0];
+      row.append(avatar(name, t.sender));
+      if (t.unread) row.append(node("span", "unread-dot"));
       row.append(
-        avatar(name, t.sender),
         node("b", "", name),
+        makeTag(t.kind),
         node(
           "small",
           "",
@@ -152,19 +236,23 @@ function duty() {
         node("small", "chevron"),
       );
       item.title = "@" + t.sender + " · " + t.channel;
+      const isInform = t.kind === "inform";
+      const okState = isInform || !!t.reply;
       const status = node(
         "div",
-        "state " + (t.done ? (t.reply ? "ok" : "err") : ""),
+        "state " + (t.done ? (okState ? "ok" : "err") : ""),
       );
       status.append(
-        t.done ? node("span", "", t.reply ? "✓" : "!") : node("span", "spin"),
+        t.done ? node("span", "", isInform && t.unread ? "•" : okState ? "✓" : "!") : node("span", "spin"),
         node(
           "span",
           "",
-          (t.state === "failed" ? "未答复 · " : "") + t.events.at(-1)[1],
+          isInform
+            ? t.unread ? "待查看" : "已阅"
+            : (t.state === "failed" ? "未答复 · " : "") + t.events.at(-1)[1],
         ),
       );
-      if (t.done) {
+      if (t.done && !isInform) {
         const total = turns.reduce((sum, turn) => sum + turnSeconds(turn), 0);
         status.append(node("span", "push total", "总耗时 " + duration(total)));
       }
@@ -173,15 +261,26 @@ function duty() {
         node("p", "", (t.image ? "[图片] " : "") + t.question),
         status,
       );
-      if (expanded === id) item.append(detail(turns));
+      if (expanded === id) item.append(detail(turns, false));
       item.setAttribute("aria-expanded", expanded === id);
       item.onclick = () => {
-        expanded = expanded === id ? null : id;
+        const wasOpen = expanded === id;
+        expanded = wasOpen ? null : id;
+        if (wasOpen && isInform && t.unread) send("read:" + t.id);
         duty();
         const selected = list.querySelector(".item[aria-expanded=true]");
-        if (selected) selected.scrollIntoView({ block: "nearest" });
+        if (selected) {
+          const tail = selected.nextElementSibling?.classList.contains("actions")
+            ? selected.nextElementSibling
+            : selected;
+          tail.scrollIntoView({ block: "nearest" });
+        }
       };
       frag.append(item);
+      if (expanded === id) {
+        const bar = buildActions(turns, false);
+        if (bar) frag.append(bar);
+      }
       if (t.state === "failed" && t.failure_seq) {
         const retry = node("button", "retry", "重新调查并回复");
         retry.onclick = () => {
@@ -194,6 +293,110 @@ function duty() {
   }
   records.replaceChildren(frag);
   list.scrollTop = pos;
+  elapsed();
+  fitPanel();
+}
+function renderSent() {
+  const pos = sentList.scrollTop;
+  const frag = document.createDocumentFragment();
+  const threads = [...(current.sent || [])].sort(
+    (a, b) => b.at(-1).id - a.at(-1).id,
+  );
+  const waiting = threads.filter((t) => !t.at(-1).done),
+    finished = threads.filter((t) => t.at(-1).done).slice(0, 100),
+    failed = finished.filter((t) => SENT_FAIL_STATES.has(t.at(-1).state)),
+    completed = finished.filter((t) => !SENT_FAIL_STATES.has(t.at(-1).state));
+  tabs[1].querySelector("em").textContent = waiting.length || "";
+  for (const [group, title, key] of [
+    [waiting, "等待中", "waiting"],
+    [failed, "失败", "failed"],
+    [completed, "已完成", "completed"],
+  ]) {
+    if (!group.length && key !== "waiting") continue;
+    const toggle = key !== "waiting";
+    const heading = node(toggle ? "button" : "div", "line", title + " · " + group.length);
+    frag.append(heading);
+    if (key === "waiting") {
+      if (waiting.length) heading.append(node("span", "push", "已用时"));
+      else frag.append(node("div", "idle", "暂无进行中的发出"));
+    }
+    if (key === "failed") heading.classList.add("err");
+    if (toggle) {
+      const open = openSentGroups.has(key);
+      heading.classList.add("summary", key);
+      heading.setAttribute("aria-expanded", open);
+      heading.append(node("span", "push", open ? "收起" : "展开"), node("span", "chevron"));
+      heading.onclick = () => {
+        if (open) openSentGroups.delete(key);
+        else openSentGroups.add(key);
+        renderSent();
+        sentList.querySelector("." + key).focus({preventScroll: true});
+      };
+      if (!open) continue;
+    }
+    for (const turns of group) {
+      const t = turns.at(-1),
+        id = turns[0].id,
+        name = names.get(t.recipient) || t.recipient;
+      const item = node("button", "item"),
+        row = node("div", "row"),
+        clock = node("small", "push");
+      if (t.done) clock.textContent = formatClock(t.events.at(-1)[0]);
+      else clock.dataset.start = t.started ?? t.events[0][0];
+      row.append(
+        avatar(name, t.recipient),
+        node("b", "", name),
+        makeTag(t.kind),
+        node(
+          "small",
+          "",
+          t.channel + (t.number > 1 ? " · 第 " + t.number + " 轮" : ""),
+        ),
+        clock,
+        node("small", "chevron"),
+      );
+      item.title = "发给 @" + t.recipient + " · " + t.channel;
+      const isInform = t.kind === "inform";
+      const okState = isInform || SENT_OK_STATES.has(t.state) || !!t.reply;
+      const status = node(
+        "div",
+        "state " + (t.done ? (okState ? "ok" : "err") : ""),
+      );
+      status.append(
+        t.done ? node("span", "", okState ? "✓" : "!") : node("span", "spin"),
+        node("span", "", t.events.at(-1)[1]),
+      );
+      if (t.done && !isInform) {
+        const total = turns.reduce((sum, turn) => sum + turnSeconds(turn), 0);
+        status.append(node("span", "push total", "总耗时 " + duration(total)));
+      }
+      item.append(
+        row,
+        node("p", "", (t.image ? "[图片] " : "") + t.question),
+        status,
+      );
+      if (expandedSent === id) item.append(detail(turns, true));
+      item.setAttribute("aria-expanded", expandedSent === id);
+      item.onclick = () => {
+        expandedSent = expandedSent === id ? null : id;
+        renderSent();
+        const selected = sentList.querySelector(".item[aria-expanded=true]");
+        if (selected) {
+          const tail = selected.nextElementSibling?.classList.contains("actions")
+            ? selected.nextElementSibling
+            : selected;
+          tail.scrollIntoView({ block: "nearest" });
+        }
+      };
+      frag.append(item);
+      if (expandedSent === id) {
+        const bar = buildActions(turns, true);
+        if (bar) frag.append(bar);
+      }
+    }
+  }
+  sentRecords.replaceChildren(frag);
+  sentList.scrollTop = pos;
   elapsed();
   fitPanel();
 }
@@ -320,11 +523,13 @@ tabs.forEach(
   (tab, i) =>
     (tab.onclick = () => {
       tabs.forEach((b) => b.setAttribute("aria-pressed", b === tab));
-      $("#members").hidden = !i;
-      $("#duty").hidden = !!i;
+      $("#duty").hidden = i !== 0;
+      $("#sent").hidden = i !== 1;
+      $("#members").hidden = i !== 2;
       footer();
       fitPanel();
-      if (i) render();
+      if (i === 1) renderSent();
+      if (i === 2) render();
     }),
 );
 document.onclick = (e) => {
@@ -343,6 +548,17 @@ window.receive = (update) => {
   const { directory, tab, ...data } = update;
   Object.assign(current, data);
   if (tab === "duty" && $("#duty").hidden) tabs[0].click();
+  if (tab === "sent") {
+    const newest = [...(current.sent || [])]
+      .filter((t) => t.at(-1).done)
+      .sort((a, b) => b.at(-1).id - a.at(-1).id)[0];
+    if (newest)
+      openSentGroups.add(
+        SENT_FAIL_STATES.has(newest.at(-1).state) ? "failed" : "completed",
+      );
+    if ($("#sent").hidden) tabs[1].click();
+    else renderSent();
+  }
   let namesChanged = false;
   if (directory !== undefined) {
     stale = !directory;
@@ -369,6 +585,7 @@ window.receive = (update) => {
   $("#status").textContent = current.online ? "值守中" : "重连中";
   if (directory !== undefined || "online" in data) search(false);
   if (namesChanged || data.threads) duty();
+  if (namesChanged || data.sent) renderSent();
   footer();
 };
 if (windows)
@@ -378,9 +595,11 @@ if (windows)
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 let lastHeight;
 function fitPanel() {
-  const height = $("#duty").hidden
-    ? 586
-    : innerHeight - list.getBoundingClientRect().height + records.getBoundingClientRect().height;
+  let height = 586;
+  if (!$("#duty").hidden)
+    height = innerHeight - list.getBoundingClientRect().height + records.getBoundingClientRect().height;
+  else if (!$("#sent").hidden)
+    height = innerHeight - sentList.getBoundingClientRect().height + sentRecords.getBoundingClientRect().height;
   const size = Math.ceil(Math.min(586, Math.max(220, height)));
   if (size === lastHeight) return;
   lastHeight = size;

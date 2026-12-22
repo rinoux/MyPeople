@@ -1,54 +1,82 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="218" viewBox="0 0 1000 218" role="img" aria-labelledby="title">
-  <title id="title">MyPeople — I'll have my people talk to your people.</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="218" viewBox="0 0 1000 218" role="img" aria-labelledby="f-banner-title">
+  <title id="f-banner-title">MyPeople — I'll have my people talk to your people.</title>
   <defs>
-    <linearGradient id="sky" x2="1" y2=".3">
-      <stop stop-color="#101b33"/><stop offset=".6" stop-color="#192b50"/><stop offset="1" stop-color="#203660"/>
+    <linearGradient id="f-ban-bg" x1="0" y1="0" x2="1" y2="0.4">
+      <stop offset="0%" stop-color="#19122B"/>
+      <stop offset="56%" stop-color="#271B45"/>
+      <stop offset="100%" stop-color="#392561"/>
     </linearGradient>
-    <linearGradient id="mint" x2=".15" y2="1">
-      <stop stop-color="#b0ffeb"/><stop offset="1" stop-color="#4ad9c4"/>
+    <radialGradient id="f-ban-glow-l" cx="63%" cy="62%" r="24%">
+      <stop offset="0%" stop-color="#FFCA57" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFCA57" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="f-ban-glow-r" cx="89%" cy="54%" r="24%">
+      <stop offset="0%" stop-color="#FF75A0" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#FF75A0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="f-ban-amber" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0%" stop-color="#FFE184"/>
+      <stop offset="100%" stop-color="#FF7F2A"/>
     </linearGradient>
-    <linearGradient id="iris" x2=".2" y2="1">
-      <stop stop-color="#e2daff"/><stop offset="1" stop-color="#a99aff"/>
+    <linearGradient id="f-ban-berry" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0%" stop-color="#FFA8C5"/>
+      <stop offset="100%" stop-color="#DB3778"/>
     </linearGradient>
-    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
-      <circle cx="11" cy="11" r="1.1" fill="#bbdcff" opacity=".21"/>
-    </pattern>
-    <path id="star" d="M0-11Q1-1 10 0Q1 1 0 11Q-1 1-10 0Q-1-1 0-11"/>
-    <path id="bubble" d="M-55 2Q-55-38-15-38H15Q55-38 55 2Q55 39 17 39H-9L-36 54L-32 36Q-55 29-55 2Z"/>
-    <clipPath id="frame"><rect width="1000" height="218" rx="21"/></clipPath>
+    <clipPath id="f-ban-clip"><rect width="1000" height="218" rx="22"/></clipPath>
   </defs>
-  <g clip-path="url(#frame)">
-    <rect width="1000" height="218" fill="url(#sky)"/>
-    <rect x="495" width="505" height="218" fill="url(#grid)"/>
-    <g fill="none" stroke="#829fed" opacity=".2">
-      <ellipse cx="780" cy="110" rx="288" ry="99" transform="rotate(-19 780 110)"/>
-      <ellipse cx="780" cy="110" rx="273" ry="85" transform="rotate(-19 780 110)"/>
-    </g>
+  <g clip-path="url(#f-ban-clip)">
+    <rect width="1000" height="218" fill="url(#f-ban-bg)"/>
+    <rect width="1000" height="218" fill="url(#f-ban-glow-l)"/>
+    <rect width="1000" height="218" fill="url(#f-ban-glow-r)"/>
+
+    <circle cx="764" cy="112" r="142" fill="none" stroke="#FFE184" stroke-width="1.5" opacity="0.1"/>
+    <circle cx="764" cy="112" r="192" fill="none" stroke="#FF75A0" stroke-width="1.5" opacity="0.08"/>
+
+    <!-- Brand copy -->
     <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
-      <text x="49" y="113" font-size="73" font-weight="750" letter-spacing="-3.4" fill="#f6faff">My<tspan fill="#79efdb">People</tspan></text>
-      <text x="53" y="159" font-size="24" font-weight="500" fill="#dce8ff">I'll have my people talk to your people.</text>
+      <text x="54" y="114" font-size="74" font-weight="780" letter-spacing="-3.2" fill="#FFFBF7">My<tspan fill="#FFBC42">People</tspan></text>
+      <text x="57" y="159" font-size="22.5" font-weight="500" fill="#E9DCF9" letter-spacing="-0.2">I'll have my people talk to your people.</text>
     </g>
-    <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M698 80Q764 30 829 80" stroke="#81eddc" stroke-dasharray="3 9"/>
-      <path d="M827 67L831 81L817 82" stroke="#81eddc"/>
-      <path d="M828 142Q762 192 697 142" stroke="#c4b6ff" stroke-dasharray="3 9"/>
-      <path d="M700 155L695 141L709 140" stroke="#c4b6ff"/>
+
+    <!-- Signal arcs leaping between the two perked-ear sprites -->
+    <g fill="none" stroke="#72EFDD" stroke-width="4" stroke-linecap="round">
+      <path d="M726 76Q764 40 802 76"/>
+      <path d="M738 94Q764 70 790 94" opacity="0.72"/>
     </g>
-    <g transform="translate(633 112) rotate(-8)">
-      <use xlink:href="#bubble" fill="#237c89" y="6"/>
-      <use xlink:href="#bubble" fill="url(#mint)"/>
-      <rect x="-35" y="-21" width="77" height="42" rx="21" fill="#112845"/>
-      <path d="M-7-5V5M19-5V5" stroke="#96ffe7" stroke-width="8" stroke-linecap="round"/>
+    <path d="M764 28Q767 40 779 43Q767 46 764 58Q761 46 749 43Q761 40 764 28Z" fill="#72EFDD"/>
+
+    <!-- Left amber sprite -->
+    <g transform="translate(640 132) rotate(-7)">
+      <path d="M-44-28L-55-72C-57-79-50-83-45-79L-10-50Z" fill="url(#f-ban-amber)"/>
+      <path d="M44-28L55-72C57-79 50-83 45-79L10-50Z" fill="url(#f-ban-amber)"/>
+      <path d="M-34-34L-42-62L-17-46Z" fill="#FFF3C4" opacity="0.62"/>
+      <path d="M34-34L42-62L17-46Z" fill="#FFF3C4" opacity="0.62"/>
+      <ellipse cx="0" cy="0" rx="58" ry="50" fill="url(#f-ban-amber)"/>
+      <circle cx="-18" cy="-4" r="8.5" fill="#2B1605"/>
+      <circle cx="18" cy="-4" r="8.5" fill="#2B1605"/>
+      <circle cx="-20.5" cy="-7" r="2.8" fill="#FFFFFF"/>
+      <circle cx="15.5" cy="-7" r="2.8" fill="#FFFFFF"/>
+      <path d="M-8 10Q-4 16 0 11Q4 16 8 10" fill="none" stroke="#2B1605" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <ellipse cx="-32" cy="9" rx="8" ry="4.6" fill="#FF6B2B" opacity="0.4"/>
+      <ellipse cx="32" cy="9" rx="8" ry="4.6" fill="#FF6B2B" opacity="0.4"/>
     </g>
-    <g transform="translate(891 108) rotate(8) scale(-1 1)">
-      <use xlink:href="#bubble" fill="#6453b6" y="6"/>
-      <use xlink:href="#bubble" fill="url(#iris)"/>
-      <rect x="-35" y="-21" width="77" height="42" rx="21" fill="#182344"/>
-      <path d="M-15 3Q-8-9-1 3M11 3Q18-9 25 3" fill="none" stroke="#e0dbff" stroke-width="6" stroke-linecap="round"/>
+
+    <!-- Right berry sprite -->
+    <g transform="translate(888 132) rotate(7)">
+      <path d="M-44-28L-55-72C-57-79-50-83-45-79L-10-50Z" fill="url(#f-ban-berry)"/>
+      <path d="M44-28L55-72C57-79 50-83 45-79L10-50Z" fill="url(#f-ban-berry)"/>
+      <path d="M-34-34L-42-62L-17-46Z" fill="#FFD1E1" opacity="0.55"/>
+      <path d="M34-34L42-62L17-46Z" fill="#FFD1E1" opacity="0.55"/>
+      <ellipse cx="0" cy="0" rx="58" ry="50" fill="url(#f-ban-berry)"/>
+      <path d="M-24-4Q-15-16-6-4M6-4Q15-16 24-4" fill="none" stroke="#3B0B24" stroke-width="6.5" stroke-linecap="round"/>
+      <path d="M-10 11Q0 19 10 11" fill="none" stroke="#3B0B24" stroke-width="4.2" stroke-linecap="round"/>
+      <ellipse cx="-32" cy="9" rx="8" ry="4.6" fill="#FF3A79" opacity="0.45"/>
+      <ellipse cx="32" cy="9" rx="8" ry="4.6" fill="#FF3A79" opacity="0.45"/>
     </g>
-    <use xlink:href="#star" x="568" y="60" fill="#8fefdb"/>
-    <use xlink:href="#star" x="932" y="43" fill="#e5dcff"/>
-    <use xlink:href="#star" transform="translate(814 174) scale(.65)" fill="#ffda9e"/>
-    <g fill="#f3f6ff"><circle cx="751" cy="110" r="3"/><circle cx="763" cy="110" r="3"/><circle cx="775" cy="110" r="3"/></g>
+
+    <!-- Playful dots -->
+    <circle cx="566" cy="58" r="5" fill="#FFE184" opacity="0.72"/>
+    <circle cx="950" cy="56" r="5.5" fill="#FFA8C5" opacity="0.75"/>
+    <circle cx="764" cy="172" r="4.5" fill="#72EFDD" opacity="0.8"/>
   </g>
 </svg>

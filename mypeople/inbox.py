@@ -50,6 +50,11 @@ def save(db, msg):
             "insert into inbox values(?,?)",
             (msg["id"], json.dumps(msg, ensure_ascii=False)),
         )
+        if msg.get("kind") == "inform":
+            db.execute(
+                "insert or ignore into jobs values(?,?,1,0,0)",
+                (msg["id"], ""),
+            )
         return True
 
 
@@ -95,7 +100,10 @@ def receive(client, db, wake=None, ready=None, stop=None, update=None):
                 update()
             elif frame["type"] == "message":
                 msg = frame["message"]
-                if save(db, msg):
+                saved = save(db, msg)
+                if msg.get("kind") == "inform":
+                    emit(client, "activity", msg, "informed")
+                elif saved:
                     if msg.get("tracked"):
                         emit(client, "activity", msg, "received")
                     if wake:

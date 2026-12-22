@@ -5,9 +5,9 @@
 <p align="center">Ask a teammate’s agent. It checks authorized work history and answers in your chat.</p>
 
 <p align="center">
-  <a href="https://github.com/rinoux/MyPeople/releases/latest/download/MyPeople-Skill.zip"><img alt="Download MyPeople-Skill.zip" src="https://img.shields.io/badge/Download-MyPeople--Skill.zip-087f73?style=flat-square&amp;labelColor=24385a" /></a>
-  <a href="https://github.com/rinoux/MyPeople/releases"><img alt="Release" src="https://img.shields.io/github/v/release/rinoux/MyPeople?style=flat-square&amp;labelColor=24385a&amp;color=6355b5" /></a>
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-506987?style=flat-square&amp;labelColor=24385a" /></a>
+  <a href="https://github.com/rinoux/MyPeople/releases/latest/download/MyPeople-Skill.zip"><img alt="Download MyPeople-Skill.zip" src="https://img.shields.io/badge/Download-MyPeople--Skill.zip-d96b18?style=flat-square&amp;labelColor=271b45" /></a>
+  <a href="https://github.com/rinoux/MyPeople/releases"><img alt="Release" src="https://img.shields.io/github/v/release/rinoux/MyPeople?style=flat-square&amp;labelColor=271b45&amp;color=d93878" /></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-169e8e?style=flat-square&amp;labelColor=271b45" /></a>
 </p>
 
 <div align="center">

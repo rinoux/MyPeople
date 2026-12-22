@@ -13,6 +13,10 @@ from pathlib import Path
 from .tray import MODES
 
 
+def icon_path(name):
+    return Path(__file__).with_name("tray_ui") / "icons" / name
+
+
 def document():
     root = Path(__file__).with_name("tray_ui")
     return (
@@ -36,9 +40,19 @@ def panel_height(value):
             return int(size)
 
 
+def pending_count(duty_threads, sent_threads):
+    return sum(
+        not turns[-1]["done"] or bool(turns[-1].get("unread")) for turns in duty_threads
+    ) + sum(not turns[-1]["done"] for turns in sent_threads)
+
+
 def command(value):
     if value in (*MODES, "show", "hide", "ready") or (
-        isinstance(value, str) and re.fullmatch(r"retry:[0-9]{1,19}:[0-9]{1,19}", value)
+        isinstance(value, str)
+        and (
+            re.fullmatch(r"retry:[0-9]{1,19}:[0-9]{1,19}", value)
+            or re.fullmatch(r"read:[0-9]{1,19}", value)
+        )
     ):
         print(value, flush=True)
 
@@ -72,7 +86,35 @@ def mac(events):
     view = None
     ready = False
     pending = next_check = notice_until = 0
-    button.setTitle_("MP")
+    notice_tab = "duty"
+    duty_threads = []
+    sent_threads = []
+    online = False
+    pending_items = 0
+
+    def load_mac_tray_icon(state):
+        path = icon_path(f"tray-mac-{state}.png")
+        if path.exists():
+            img = A.NSImage.alloc().initWithContentsOfFile_(str(path))
+            if img is not None:
+                img.setSize_(A.NSMakeSize(18, 18))
+                img.setTemplate_(True)
+                return img
+        fallback = "wifi.slash" if state == "offline" else "bubble.left.and.bubble.right"
+        return A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+            fallback, "MyPeople"
+        )
+
+    tray_icons = {s: load_mac_tray_icon(s) for s in ("offline", "online", "busy")}
+
+    def refresh_status_icon():
+        state = "offline" if not online else ("busy" if pending_items else "online")
+        img = tray_icons[state]
+        if img is not None:
+            button.setImage_(img)
+        button.setTitle_(f" {pending_items}" if pending_items else "")
+
+    refresh_status_icon()
     notice_w, notice_h, notice_r = 324, 68, 14
     notice_panel = A.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
         A.NSMakeRect(0, 0, notice_w, notice_h),
@@ -113,17 +155,28 @@ def mac(events):
     notice_badge.setWantsLayer_(True)
     notice_badge.layer().setCornerRadius_(9)
     notice_badge.layer().setMasksToBounds_(True)
-    notice_badge.layer().setBackgroundColor_(A.NSColor.controlAccentColor().CGColor())
-    notice_icon = A.NSImageView.alloc().initWithFrame_(A.NSMakeRect(6, 6, 24, 24))
-    symbol = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-        "bubble.left.and.bubble.right.fill", "MyPeople"
+    app_icon_file = icon_path("app-icon.png")
+    app_icon_img = (
+        A.NSImage.alloc().initWithContentsOfFile_(str(app_icon_file))
+        if app_icon_file.exists()
+        else None
     )
-    if symbol is not None:
-        cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
-            16, A.NSFontWeightMedium
+    if app_icon_img is not None:
+        notice_icon = A.NSImageView.alloc().initWithFrame_(A.NSMakeRect(0, 0, 36, 36))
+        notice_icon.setImageScaling_(A.NSImageScaleProportionallyUpOrDown)
+        notice_icon.setImage_(app_icon_img)
+    else:
+        notice_badge.layer().setBackgroundColor_(A.NSColor.controlAccentColor().CGColor())
+        notice_icon = A.NSImageView.alloc().initWithFrame_(A.NSMakeRect(6, 6, 24, 24))
+        symbol = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+            "bubble.left.and.bubble.right.fill", "MyPeople"
         )
-        notice_icon.setImage_(symbol.imageWithSymbolConfiguration_(cfg))
-        notice_icon.setContentTintColor_(A.NSColor.whiteColor())
+        if symbol is not None:
+            cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+                16, A.NSFontWeightMedium
+            )
+            notice_icon.setImage_(symbol.imageWithSymbolConfiguration_(cfg))
+            notice_icon.setContentTintColor_(A.NSColor.whiteColor())
     notice_badge.addSubview_(notice_icon)
     notice_title = A.NSTextField.labelWithString_("MyPeople")
     notice_title.setFont_(A.NSFont.boldSystemFontOfSize_(13))
@@ -177,7 +230,7 @@ def mac(events):
         notice_panel.invalidateShadow()
         notice_panel.orderFrontRegardless()
 
-    def open_popover(duty_tab=False):
+    def open_popover(tab=None):
         hide_notice()
         if not pop.isShown():
             app.activateIgnoringOtherApps_(True)
@@ -186,9 +239,9 @@ def mac(events):
             )
             command("show")
             check_panel()
-        if duty_tab and ready:
+        if tab and ready:
             view.evaluateJavaScript_completionHandler_(
-                'window.receive({"tab":"duty"})', None
+                "window.receive(" + json.dumps({"tab": tab}) + ")", None
             )
     loading = A.NSTextField.labelWithString_("正在加载 MyPeople…")
     loading.setAlignment_(A.NSTextAlignmentCenter)
@@ -257,7 +310,7 @@ def mac(events):
                 open_popover()
 
         def openNotice_(self, sender):
-            open_popover(duty_tab=True)
+            open_popover(tab=notice_tab)
 
         def popoverDidClose_(self, note):
             nonlocal pending
@@ -283,6 +336,7 @@ def mac(events):
                     command(value)
 
         def tick_(self, timer):
+            nonlocal notice_tab, duty_threads, sent_threads, online, pending_items
             if notice_until and time.monotonic() >= notice_until:
                 hide_notice()
             if pop.isShown():
@@ -306,20 +360,18 @@ def mac(events):
                     app.terminate_(None)
                     return
                 if "online" in data:
-                    icon = (
-                        "bubble.left.and.bubble.right"
-                        if data["online"]
-                        else "wifi.slash"
-                    )
-                    button.setImage_(
-                        A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-                            icon, "MyPeople"
-                        )
-                    )
+                    online = bool(data["online"])
                 if "threads" in data:
-                    n = sum(not turns[-1]["done"] for turns in data["threads"])
-                    button.setTitle_(f" {n}" if n else "")
+                    duty_threads = data["threads"]
+                if "sent" in data:
+                    sent_threads = data["sent"]
+                if "threads" in data or "sent" in data:
+                    pending_items = pending_count(duty_threads, sent_threads)
+                if "online" in data or "threads" in data or "sent" in data:
+                    refresh_status_icon()
+                next_tab = data.pop("noticeTab", None)
                 if note := data.pop("notice", None):
+                    notice_tab = next_tab if next_tab in ("duty", "sent") else "duty"
                     show_notice(note)
                 view.evaluateJavaScript_completionHandler_(
                     "window.receive(" + json.dumps(data) + ")", None
@@ -391,7 +443,11 @@ def windows(events):
         tray = F.NotifyIcon()
         tray.Text = "MyPeople"
 
-        def icon(active):
+        def icon(state):
+            path = icon_path(f"tray-win-{state}.ico")
+            if path.exists():
+                return Icon(str(path))
+            active = state != "offline"
             bitmap = Bitmap(32, 32)
             g = Graphics.FromImage(bitmap)
             g.FillEllipse(Brushes.MediumPurple, 11, 11, 21, 20)
@@ -405,8 +461,8 @@ def windows(events):
             bitmap.Dispose()
             return result
 
-        icons = [icon(False), icon(True)]
-        tray.Icon = icons[0]
+        icons = {s: icon(s) for s in ("offline", "online", "busy")}
+        tray.Icon = icons["offline"]
         tray.Visible = True
 
         def hide(*args):
@@ -463,18 +519,42 @@ def windows(events):
             core.WebMessageReceived += message
             core.NavigateToString(document())
 
+        notice_tab = "duty"
+        duty_threads = []
+        sent_threads = []
+        online = False
+        pending_items = 0
+
         def tick(*args):
+            nonlocal notice_tab, duty_threads, sent_threads, online, pending_items
             while not events.empty():
                 data = events.get()
                 if data is None:
                     F.Application.ExitThread()
                     return
                 if "online" in data:
-                    tray.Icon = icons[int(data["online"])]
+                    online = bool(data["online"])
                 if "threads" in data:
-                    n = sum(not turns[-1]["done"] for turns in data["threads"])
-                    tray.Text = f"MyPeople · {n} 条调查中" if n else "MyPeople"
+                    duty_threads = data["threads"]
+                if "sent" in data:
+                    sent_threads = data["sent"]
+                if "threads" in data or "sent" in data:
+                    pending_items = pending_count(duty_threads, sent_threads)
+                    tray.Text = (
+                        f"MyPeople · {pending_items} 条待处理"
+                        if pending_items
+                        else "MyPeople"
+                    )
+                if "online" in data or "threads" in data or "sent" in data:
+                    state = (
+                        "offline"
+                        if not online
+                        else ("busy" if pending_items else "online")
+                    )
+                    tray.Icon = icons[state]
+                next_tab = data.pop("noticeTab", None)
                 if note := data.pop("notice", None):
+                    notice_tab = next_tab if next_tab in ("duty", "sent") else "duty"
                     tray.ShowBalloonTip(5000, "MyPeople", note, F.ToolTipIcon.Info)
                 browser.CoreWebView2.PostWebMessageAsJson(json.dumps(data))
 
@@ -485,7 +565,9 @@ def windows(events):
                 form.Activate()
                 command("show")
             if browser.CoreWebView2 is not None:
-                browser.CoreWebView2.PostWebMessageAsJson('{"tab":"duty"}')
+                browser.CoreWebView2.PostWebMessageAsJson(
+                    json.dumps({"tab": notice_tab})
+                )
 
         form.Deactivate += hide
         tray.Click += toggle
@@ -510,7 +592,7 @@ def windows(events):
             timer.Dispose()
             tray.Dispose()
             form.Dispose()
-            for i in icons:
+            for i in icons.values():
                 i.Dispose()
 
     thread = Thread(ThreadStart(loop))

@@ -41,8 +41,36 @@ def prune(db):
             (int(time.time()) - KEEP_SECONDS, KEEP_THREADS),
         )
         if not db.execute("select 1 from expired limit 1").fetchone():
-            return False
-        db.execute("delete from duty where mid in expired")
-        db.execute("delete from jobs where id in expired")
-        db.execute("delete from inbox where id in expired")
-        return True
+            removed_inbox = False
+        else:
+            if db.execute(
+                "select 1 from sqlite_master where type='table' and name='inform_ack'"
+            ).fetchone():
+                db.execute("delete from inform_ack where mid in expired")
+            db.execute("delete from duty where mid in expired")
+            db.execute("delete from jobs where id in expired")
+            db.execute("delete from inbox where id in expired")
+            removed_inbox = True
+        removed_sent = False
+        if db.execute(
+            "select 1 from sqlite_master where type='table' and name='sent'"
+        ).fetchone():
+            cursor = db.execute(
+                """
+                delete from sent where mid in (
+                    with finished as (
+                        select thread, max(updated) as last_at, max(mid) as newest
+                        from sent group by thread having min(done)=1
+                    ), ranked as (
+                        select thread, last_at,
+                               row_number() over(order by last_at desc, newest desc) as n
+                        from finished
+                    )
+                    select s.mid from sent s join ranked r using(thread)
+                    where r.last_at<=? or r.n>?
+                )
+                """,
+                (int(time.time()) - KEEP_SECONDS, KEEP_THREADS),
+            )
+            removed_sent = cursor.rowcount > 0
+        return removed_inbox or removed_sent

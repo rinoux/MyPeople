@@ -175,7 +175,7 @@ class Link:
             raise ValueError(
                 "Hub unreachable. Retry with the same request_id."
             ) from None
-        if response.status_code == 404 and action == "conversation":
+        if response.status_code == 404 and action in ("conversation", "status"):
             raise ThreadGone("Hub no longer has this thread")
         if response.status_code == 409 and action == "join":
             raise ValueError(
@@ -289,6 +289,53 @@ class Link:
             .isoformat(),
         }
 
+    def _record_sent(self, **kwargs):
+        import sqlite3
+
+        from .tray import record_sent
+
+        path = getattr(self, "inbox_path", None)
+        if not isinstance(path, Path):
+            return
+        try:
+            record_sent(path, **kwargs)
+        except OSError, sqlite3.Error:
+            pass
+
+    def _update_sent(self, mid, result, *, kind=None):
+        import sqlite3
+
+        from .tray import update_sent
+
+        path = getattr(self, "inbox_path", None)
+        if not isinstance(path, Path):
+            return
+        try:
+            update_sent(path, mid, result, kind=kind)
+        except OSError, sqlite3.Error:
+            pass
+
+    def _sent_meta(self, thread):
+        import sqlite3
+        from contextlib import closing
+
+        from .inbox import connect as connect_inbox
+        from .tray import ensure_tables
+
+        path = getattr(self, "inbox_path", None)
+        if not isinstance(path, Path):
+            return ("", "", 0)
+        try:
+            with closing(connect_inbox(path)) as db:
+                ensure_tables(db)
+                row = db.execute(
+                    "select recipient, channel, round_no from sent where thread=? order by mid desc limit 1",
+                    (thread,),
+                ).fetchone()
+                return row if row else ("", "", 0)
+        except OSError, sqlite3.Error:
+            return ("", "", 0)
+
     def request_status(self, thread: str, after: int) -> dict[str, object]:
         """按原线程和问题消息 ID 查看已保存的进度及答复，不重复发送。"""
         result = self.call("status", thread=thread, after=after)
@@ -303,12 +350,17 @@ class Link:
                     result.get("server_time", int(time.time())) - events[0]["created"],
                 )
         if result.get("message"):
-            return resolved(result, result["message"])
+            out = resolved(result, result["message"])
+            self._update_sent(after, out)
+            return out
         if result.get("events") and result["events"][-1]["state"] in (
             "failed",
             "declined",
         ):
-            return terminal(result)
+            out = terminal(result)
+            self._update_sent(after, out)
+            return out
+        self._update_sent(after, result)
         return result
 
     def wait_reply(
@@ -381,11 +433,16 @@ class Link:
                                 progress(e)
                             last = max(last, e["seq"])
                         if data["message"]:
-                            return resolved(result, data["message"])
+                            out = resolved(result, data["message"])
+                            self._update_sent(after, out)
+                            return out
                         stage = events[-1]["state"] if events else "sent"
                         result["stage"] = stage
+                        self._update_sent(after, result)
                         if stage in ("declined", "failed"):
-                            return terminal(result)
+                            out = terminal(result)
+                            self._update_sent(after, out)
+                            return out
             except (OSError, WebSocketException) as exc:
                 if (
                     (
@@ -416,6 +473,21 @@ class Link:
                 return result
         return {**result, "reason": "connection"}
 
+    def _resolve_contact(self, recipient: str, channel: str = ""):
+        key = recipient.strip().casefold()
+        directory = self.contacts(channel)
+        matches = [
+            c
+            for c in directory["contacts"]
+            if key in (c["name"].casefold(), c["handle"].casefold())
+        ]
+        if len(matches) != 1:
+            return directory, None, "", {"status": "clarify", "handles": [x["handle"] for x in matches]}
+        shared = matches[0].get("channels", [])
+        if not channel and len(shared) > 1:
+            return directory, None, "", {"status": "clarify", "channels": shared}
+        return directory, matches[0], channel or (shared[0] if shared else ""), None
+
     def ask_contact(
         self,
         recipient: str,
@@ -440,26 +512,35 @@ class Link:
                 "origin": "local",
                 "sent": False,
             }
-        key = recipient.strip().casefold()
-        directory = self.contacts(channel)
-        contacts = directory["contacts"]
-        matches = [
-            c for c in contacts if key in (c["name"].casefold(), c["handle"].casefold())
-        ]
-        if len(matches) != 1:
-            return {"status": "clarify", "handles": [x["handle"] for x in matches]}
-        shared = matches[0].get("channels", [])
-        if not channel and len(shared) > 1:
-            return {"status": "clarify", "channels": shared}
+        directory, contact, actual_channel, error = Link._resolve_contact(
+            self, recipient, channel
+        )
+        if error:
+            return error
         receipt = self.send(
-            matches[0]["handle"],
+            contact["handle"],
             question,
             request_id,
-            channel or (shared[0] if shared else ""),
+            actual_channel,
             image_base64=image_base64,
             **({"kind": "ask"} if directory.get("dialogue") == 1 else {}),
         )
-        if matches[0].get("online") is False:
+        offline = contact.get("online") is False
+        Link._record_sent(
+            self,
+            mid=receipt["id"],
+            thread=receipt["thread"],
+            recipient=contact["handle"],
+            channel=actual_channel,
+            kind="ask",
+            round_no=1,
+            body=question,
+            image=bool(image_base64),
+            state="sent",
+            detail="offline" if offline else "",
+            done=False,
+        )
+        if offline:
             data = self.request_status(receipt["thread"], receipt["id"])
             if data["message"]:
                 return resolved(data, data["message"])
@@ -471,6 +552,104 @@ class Link:
                     "reason": "offline",
                 }
         return self.wait_reply(receipt["thread"], receipt["id"], seconds, progress)
+
+    def inform_contact(
+        self,
+        recipient: str,
+        message: str,
+        request_id: str,
+        channel: str = "",
+        image_base64: str = "",
+    ) -> dict[str, object]:
+        """主动告知某人一条信息，不触发对方 Agent 调查，不等待回复。离线时上线后送达。"""
+        if not valid_message(message):
+            raise ValueError("Message must be nonempty and fit in 64 KiB")
+        from .investigation import has_sensitive
+
+        if has_sensitive(message):
+            return {
+                "status": "declined",
+                "reason": "scope",
+                "origin": "local",
+                "sent": False,
+            }
+        directory, contact, actual_channel, error = Link._resolve_contact(
+            self, recipient, channel
+        )
+        if error:
+            return error
+        if directory.get("inform") != 1:
+            raise ValueError("Hub 暂不支持主动告知，请先升级 Hub")
+        handle = contact["handle"]
+        receipt = self.send(
+            handle,
+            message,
+            request_id,
+            actual_channel,
+            kind="inform",
+            image_base64=image_base64,
+        )
+        offline = contact.get("online") is False
+        Link._record_sent(
+            self,
+            mid=receipt["id"],
+            thread=receipt["thread"],
+            recipient=handle,
+            channel=actual_channel,
+            kind="inform",
+            round_no=1,
+            body=message,
+            image=bool(image_base64),
+            state="sent",
+            detail="offline" if offline else "",
+            done=False,
+        )
+        if offline:
+            return {
+                "thread": receipt["thread"],
+                "after": receipt["id"],
+                "recipient": handle,
+                "channel": actual_channel,
+                "status": "sent",
+                "reason": "offline",
+            }
+        deadline = time.monotonic() + 5
+        try:
+            with self.socket(5) as ws:
+                ws.send(
+                    json.dumps(
+                        {
+                            "action": "watch",
+                            "thread": receipt["thread"],
+                            "after": receipt["id"],
+                            "phases": True,
+                        }
+                    )
+                )
+                while (left := deadline - time.monotonic()) > 0:
+                    data = json.loads(ws.recv(timeout=left))
+                    events = data.get("events") or []
+                    if any(e.get("state") == "delivered" for e in events):
+                        res = {
+                            "thread": receipt["thread"],
+                            "after": receipt["id"],
+                            "recipient": handle,
+                            "channel": actual_channel,
+                            "status": "delivered",
+                            "events": events,
+                        }
+                        Link._update_sent(self, receipt["id"], res, kind="inform")
+                        return {k: v for k, v in res.items() if k != "events"}
+        except OSError, WebSocketException, TimeoutError, ValueError:
+            pass
+        return {
+            "thread": receipt["thread"],
+            "after": receipt["id"],
+            "recipient": handle,
+            "channel": actual_channel,
+            "status": "sent",
+            "reason": "pending",
+        }
 
     def continue_contact(
         self,
@@ -515,6 +694,21 @@ class Link:
             if "(409)" not in str(exc):
                 raise
             return {"thread": thread, "status": "stopped", "reason": "stale_or_limit"}
+        prev_recipient, prev_channel, prev_round = Link._sent_meta(self, thread)
+        Link._record_sent(
+            self,
+            mid=receipt["id"],
+            thread=thread,
+            recipient=receipt.get("recipient") or prev_recipient,
+            channel=prev_channel,
+            kind="followup",
+            round_no=(prev_round or 1) + 1,
+            body=question,
+            image=bool(image_base64),
+            state="sent",
+            detail="",
+            done=False,
+        )
         return self.wait_reply(thread, receipt["id"], seconds, progress)
 
     def send(
@@ -805,6 +999,24 @@ def main():
             owner_initiated,
         )
 
+    async def inform_contact(
+        ctx: Context,
+        recipient: str,
+        message: str,
+        request_id: str,
+        channel: str = "",
+        image_base64: str = "",
+    ) -> dict[str, object]:
+        """主人明确要告知/同步信息给某人（不需要对方 Agent 查历史或答复）时使用。传 recipient、message 和新 UUID request_id。发送后立刻返回，离线可发。不含凭据。"""
+        return await anyio.to_thread.run_sync(
+            client.inform_contact,
+            recipient,
+            message,
+            request_id,
+            channel,
+            image_base64,
+        )
+
     for tool in (
         client.contacts,
         client.inbox,
@@ -815,6 +1027,7 @@ def main():
         server.add_tool(tool)
     if a.send:
         server.add_tool(ask_contact)
+        server.add_tool(inform_contact)
         server.add_tool(wait_reply)
         server.add_tool(continue_contact)
         server.add_tool(client.set_update_policy)

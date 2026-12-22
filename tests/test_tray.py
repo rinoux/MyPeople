@@ -246,6 +246,103 @@ class Tray(unittest.TestCase):
         self.assertIn(f"v{version('mypeople')}", html)
         self.assertNotIn("innerHTML", html)
 
+    def test_tray_icons_and_brand_mark(self):
+        import sys
+
+        from PIL import Image
+
+        from mypeople.desktop import icon_path
+
+        html = document()
+        self.assertIn("mp-amber", html)
+        self.assertIn("mp-berry", html)
+        self.assertNotIn("innerHTML", html)
+
+        expected_pngs = {
+            "tray-mac-online.png": (36, 36),
+            "tray-mac-busy.png": (36, 36),
+            "tray-mac-offline.png": (36, 36),
+            "app-icon.png": (128, 128),
+        }
+        for name, size in expected_pngs.items():
+            path = icon_path(name)
+            self.assertTrue(path.exists(), name)
+            with Image.open(path) as im:
+                self.assertEqual(im.mode, "RGBA")
+                self.assertEqual(im.size, size)
+                w, h = im.size
+                for pt in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+                    self.assertEqual(im.getpixel(pt)[3], 0, f"{name} corner {pt}")
+            if sys.platform == "darwin":
+                import AppKit
+
+                ns_img = AppKit.NSImage.alloc().initWithContentsOfFile_(str(path))
+                self.assertIsNotNone(ns_img, name)
+
+        expected_sizes = {(16, 16), (24, 24), (32, 32), (48, 48)}
+        for name in (
+            "tray-win-online.ico",
+            "tray-win-busy.ico",
+            "tray-win-offline.ico",
+        ):
+            path = icon_path(name)
+            self.assertTrue(path.exists(), name)
+            with Image.open(path) as ico:
+                self.assertTrue(expected_sizes.issubset(set(ico.info.get("sizes", ()))))
+
+    def test_pack_and_join_prepare_includes_icons(self):
+        import runpy
+        import subprocess
+        import sys
+        import zipfile
+
+        repo_root = Path(__file__).resolve().parents[1]
+        expected_icons = (
+            "app-icon.png",
+            "tray-mac-online.png",
+            "tray-mac-busy.png",
+            "tray-mac-offline.png",
+            "tray-win-online.ico",
+            "tray-win-busy.ico",
+            "tray-win-offline.ico",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            subprocess.run(
+                [sys.executable, str(repo_root / "tools/pack.py"), str(tmp_path)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            archive = tmp_path / "MyPeople-Skill.zip"
+            self.assertTrue(archive.exists())
+            extracted = tmp_path / "unpacked"
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(extracted)
+            prepare = runpy.run_path(str(extracted / "mypeople/scripts/join.py"))[
+                "prepare"
+            ]
+            with (
+                patch("pathlib.Path.home", return_value=tmp_path / "home"),
+                patch("subprocess.run", return_value=Mock()),
+            ):
+                tool = prepare(
+                    extracted / "mypeople",
+                    extracted / "mypeople/scripts/client",
+                    "uv",
+                )
+            release = tool.parents[2]
+            self.assertTrue((release / "mypeople/tray_ui/index.html").exists())
+            for name in expected_icons:
+                source_bytes = (repo_root / "mypeople/tray_ui/icons" / name).read_bytes()
+                for target in (
+                    release / "mypeople/tray_ui/icons" / name,
+                    release
+                    / ".agents/skills/mypeople/scripts/client/mypeople/tray_ui/icons"
+                    / name,
+                ):
+                    self.assertTrue(target.exists(), str(target))
+                    self.assertEqual(target.read_bytes(), source_bytes, str(target))
+
     def test_pipe_preferences_and_reopen(self):
         with tempfile.TemporaryDirectory() as tmp:
             client = Mock(handle="me", inbox_path=Path(tmp) / "inbox.sqlite")

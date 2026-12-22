@@ -883,7 +883,7 @@ def dispatch(path, token, data, image_peers=None):
             if op == "inbox" and data.get("channels") is not True:
                 clause += " and (channel is null or (length(channel)=67 and channel glob 'dm:*'))"
             rows = db.execute(
-                "select id,thread,sender,recipient,body,created,channel,(select digest from images where mid=messages.id) as image,kind,round_no,exists(select 1 from events where mid=messages.id and state='sent') as tracked from messages left join dialogue on mid=id where "
+                "select id,thread,sender,recipient,body,created,channel,(select digest from images where mid=messages.id) as image,kind,round_no,exists(select 1 from events where mid=messages.id and state='sent') and coalesce(kind,'')!='inform' as tracked from messages left join dialogue on mid=id where "
                 + clause
                 + " and id>? order by id limit 51",
                 (*args, after),
@@ -955,10 +955,10 @@ def send_message(db, me, data, thread, scope, image_peers):
     owner_initiated = data.get("owner_initiated", False)
     if type(owner_initiated) is not bool or (owner_initiated and kind != "followup"):
         return error(400)
-    if kind not in (None, "ask", "clarify", "answer", "followup"):
+    if kind not in (None, "ask", "inform", "clarify", "answer", "followup"):
         return error(400)
-    if kind in (None, "ask"):
-        if prior is not None or (kind == "ask" and thread):
+    if kind in (None, "ask", "inform"):
+        if prior is not None or (kind in ("ask", "inform") and thread):
             return error(400)
     elif not thread or type(prior) is not int or not 0 < prior < 2**63:
         return error(400)
@@ -1284,7 +1284,7 @@ def app(path):
                         await ws.send_json({"type": "message", "message": msg})
                         if await receive() != {"ack": msg["id"]}:
                             raise ValueError
-                        if msg["tracked"]:
+                        if msg["tracked"] or msg.get("kind") == "inform":
                             await run_in_threadpool(
                                 report, path, me, msg["id"], "delivered", "", token
                             )
@@ -1368,6 +1368,7 @@ def app(path):
             account = json.loads(result.body)
             account["dialogue"] = 1
             account["images"] = 1
+            account["inform"] = 1
             for contact in account["contacts"]:
                 active = listeners.get(contact["handle"], {})
                 contact["online"] = bool(active)

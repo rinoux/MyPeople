@@ -15,12 +15,14 @@ def prepare(root, package, uv):
     )
     for pattern in (
         "tray_ui/*",
+        "tray_ui/icons/*",
         "workbuddy.mjs",
         "workbuddian/*.mjs",
         "workbuddian/LICENSE",
     ):
         for file in (package / "mypeople").glob(pattern):
-            files[file.relative_to(package)] = file
+            if file.is_file():
+                files[file.relative_to(package)] = file
     for name in ("SKILL.md", "agents/openai.yaml"):
         files[Path(".agents/skills/mypeople") / name] = root / name
     # Keep the portable installer in the installed Skill as well.
